@@ -42,6 +42,14 @@ return [
             'journal_mode' => env('DB_SQLITE_JOURNAL_MODE', 'wal'),
             'synchronous' => env('DB_SQLITE_SYNCHRONOUS', 'normal'),
             'transaction_mode' => 'IMMEDIATE',
+            // Keep SQLite's temporary files (statement journals of large
+            // transactions, sort/index scratch space) in memory. On disk they
+            // go to the process temp directory, and when that is missing or
+            // not writable every larger write fails with "General error: 14
+            // unable to open database file".
+            'pragmas' => [
+                'temp_store' => 'memory',
+            ],
         ],
 
         'mysql' => [
