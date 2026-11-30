@@ -51,7 +51,7 @@ final class OverheadService
             $label = $expense->operatingUnit?->name ?? 'company-wide';
 
             $this->accountingService->postJournal(
-                "Overhead: {$expense->category->value} ({$label})",
+                "Overhead: {$expense->categoryLabel()} ({$label})",
                 [
                     [
                         'account_code' => '54', // Overhead Expense
@@ -166,7 +166,7 @@ final class OverheadService
                         'account_code' => $wipAccount,
                         'debit' => $share,
                         'operating_unit_id' => $unitId,
-                        'memo' => "absorbed {$expense->category->value}",
+                        'memo' => "absorbed {$expense->categoryLabel()}",
                     ];
                     $absorptionLines[] = [
                         'account_code' => '54',
@@ -191,7 +191,7 @@ final class OverheadService
             ];
 
             $this->accountingService->postJournal(
-                "Overhead allocation: {$expense->category->value} ({$method->value})",
+                "Overhead allocation: {$expense->categoryLabel()} ({$method->value})",
                 $reclassLines,
                 'OverheadExpense',
                 $expense->id,
@@ -200,7 +200,7 @@ final class OverheadService
 
             if ($absorptionLines !== []) {
                 $this->accountingService->postJournal(
-                    "Overhead absorption into WIP: {$expense->category->value}",
+                    "Overhead absorption into WIP: {$expense->categoryLabel()}",
                     $absorptionLines,
                     'OverheadExpense',
                     $expense->id,

@@ -9,6 +9,8 @@ use App\Models\Entity;
 use App\Models\JournalEntry;
 use App\Models\OperatingUnit;
 use App\Models\OverheadAllocationRule;
+use App\Models\OverheadExpense;
+use App\Models\ReferenceLookup;
 use App\Models\Role;
 use App\Models\UnitBlueprint;
 use App\Models\User;
@@ -261,4 +263,64 @@ test('the allocate endpoint exposes the flow and the trial balance stays balance
         ->assertStatus(200)->json();
 
     expect($tb['balanced'])->toBeTrue();
+});
+
+// The desktop app files an expense under a staff-maintained expense type and
+// sends that type's code, which is whatever staff typed ("1", "2", …).
+test('an expense is filed under an expense type from the lookup list', function () {
+    ReferenceLookup::create(['category' => 'expense-types', 'name' => 'مصروف الكهرباء', 'code' => '1', 'is_active' => true]);
+
+    $response = $this->actingAs($this->owner)->postJson('/api/v1/overhead-expenses', [
+        'category' => '1',
+        'amount' => 120,
+        'expense_date' => now()->toDateString(),
+        'payment_source' => 'cash',
+        'cash_account_id' => $this->treasury->id,
+        'operating_unit_id' => $this->foamUnit->id,
+    ]);
+
+    $response->assertCreated()->assertJsonPath('category', '1');
+
+    $entry = JournalEntry::where('source_document_id', $response->json('id'))->sole();
+
+    expect(OverheadExpense::withoutGlobalScopes()->find($response->json('id'))->category)->toBe('1')
+        ->and($entry->description)->toContain('مصروف الكهرباء');
+});
+
+test('an expense under an unknown or retired type is refused, not crashed', function (string $category) {
+    ReferenceLookup::create(['category' => 'expense-types', 'name' => 'Retired', 'code' => 'OLD', 'is_active' => false]);
+    ReferenceLookup::create(['category' => 'currencies', 'name' => 'Dinar', 'code' => 'LYD', 'is_active' => true]);
+
+    $this->actingAs($this->owner)->postJson('/api/v1/overhead-expenses', [
+        'category' => $category,
+        'amount' => 120,
+        'expense_date' => now()->toDateString(),
+        'payment_source' => 'cash',
+        'cash_account_id' => $this->treasury->id,
+        'operating_unit_id' => $this->foamUnit->id,
+    ])->assertUnprocessable()->assertJsonValidationErrors('category');
+
+    expect(OverheadExpense::withoutGlobalScopes()->count())->toBe(0)
+        ->and(JournalEntry::count())->toBe(0);
+})->with([
+    'never existed' => 'no-such-type',
+    'retired type' => 'OLD',
+    'code from another lookup list' => 'LYD',
+]);
+
+test('allocating an expense filed under a lookup type names the type in the ledger', function () {
+    ReferenceLookup::create(['category' => 'expense-types', 'name' => 'Factory rent', 'code' => '7', 'is_active' => true]);
+
+    $expense = $this->overhead->recordExpense([
+        'company_id' => $this->company->id,
+        'operating_unit_id' => null,
+        'category' => '7',
+        'amount' => 600.0,
+        'expense_date' => now()->toDateString(),
+        'payment_source' => 'payable',
+    ]);
+
+    $this->overhead->allocate($expense, AllocationMethod::EvenSplit);
+
+    expect(JournalEntry::where('description', 'like', 'Overhead allocation: Factory rent%')->count())->toBe(1);
 });

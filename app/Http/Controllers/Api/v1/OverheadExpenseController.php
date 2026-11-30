@@ -16,6 +16,7 @@ use App\Support\CompanyClock;
 use App\Support\CurrentUnitContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use InvalidArgumentException;
 
 final class OverheadExpenseController extends Controller
@@ -49,7 +50,8 @@ final class OverheadExpenseController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'category' => 'required|string|max:50',
+            // An expense type from the lookup list (by its code) or a built-in category.
+            'category' => ['required', 'string', 'max:50', Rule::in(OverheadExpense::allowedCategories())],
             'description' => 'nullable|string|max:500',
             'amount' => 'required|numeric|min:0.0001',
             'expense_date' => 'required|date|before_or_equal:'.CompanyClock::today(),
