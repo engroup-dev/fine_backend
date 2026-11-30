@@ -18,10 +18,17 @@ final class WarehouseTransferLine extends Model
         'warehouse_transfer_id',
         'inventory_item_id',
         'quantity',
+        'uom',
+        'uom_quantity',
     ];
 
+    /**
+     * `quantity` is always in the item's stock unit and is what moves;
+     * `uom` / `uom_quantity` record the unit and amount the line was entered in.
+     */
     protected $casts = [
         'quantity' => 'decimal:4',
+        'uom_quantity' => 'decimal:4',
     ];
 
     public function warehouseTransfer(): BelongsTo

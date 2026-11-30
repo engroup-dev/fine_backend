@@ -85,6 +85,24 @@ final class InventoryItem extends Model
     }
 
     /**
+     * The units a quantity of this item may be entered in, each with how many
+     * stock units one of it is worth: the stock unit itself, plus the
+     * container unit (e.g. a barrel) when the item says how much one holds.
+     *
+     * @return array<string, float>
+     */
+    public function quantityUnits(): array
+    {
+        $units = [(string) $this->unit_of_measure => 1.0];
+
+        if (filled($this->primary_uom) && $this->primary_uom !== $this->unit_of_measure && $this->tracksContainers()) {
+            $units[(string) $this->primary_uom] = (float) $this->container_capacity;
+        }
+
+        return $units;
+    }
+
+    /**
      * The suggested selling price for a quantity of this item — the POS
      * starting price, always editable by the cashier.
      *
