@@ -237,3 +237,103 @@ test('rejects updating a category into a mismatched segment length for its paren
     $response->assertStatus(422)
         ->assertJsonValidationErrors(['code_segment']);
 });
+
+// The category form may leave the code out; the server then numbers the
+// category itself, one past the highest-numbered sibling.
+describe('automatic category codes', function () {
+    beforeEach(function () {
+        $this->api = fn () => $this->actingAs($this->user)->withHeaders(['X-Operating-Unit-ID' => $this->unit->id]);
+    });
+
+    test('a root category without a code gets the next free two-digit code', function () {
+        ItemCategory::create(['name' => 'One', 'code_segment' => '01']);
+        ItemCategory::create(['name' => 'Four', 'code_segment' => '04']);
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto'])
+            ->assertCreated()
+            ->assertJsonPath('code_segment', '05')
+            ->assertJsonPath('code', '05');
+    });
+
+    test('the first root category is numbered 01', function () {
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'First'])
+            ->assertCreated()
+            ->assertJsonPath('code', '01');
+    });
+
+    test('a child is numbered at the width its parent reserves', function () {
+        $parent = ItemCategory::create(['name' => 'Parent', 'code_segment' => '04', 'child_code_length' => 3]);
+        ItemCategory::create(['name' => 'Existing', 'code_segment' => '001', 'parent_id' => $parent->id]);
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto child', 'parent_id' => $parent->id])
+            ->assertCreated()
+            ->assertJsonPath('code_segment', '002')
+            ->assertJsonPath('code', '04002');
+    });
+
+    test('a deleted category keeps its code out of circulation', function () {
+        ItemCategory::create(['name' => 'Kept', 'code_segment' => '01']);
+        ItemCategory::create(['name' => 'Deleted', 'code_segment' => '02'])->delete();
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto'])
+            ->assertCreated()
+            ->assertJsonPath('code', '03');
+    });
+
+    test('a code taken by a flat-coded category elsewhere is skipped', function () {
+        ItemCategory::create(['name' => 'One', 'code_segment' => '01']);
+        ItemCategory::create(['name' => 'Flat', 'code' => '02']);
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto'])
+            ->assertCreated()
+            ->assertJsonPath('code', '03');
+    });
+
+    test('numbering falls back to the lowest gap once the top of the range is used', function () {
+        $parent = ItemCategory::create(['name' => 'Parent', 'code_segment' => '04', 'child_code_length' => 1]);
+        ItemCategory::create(['name' => 'Two', 'code_segment' => '2', 'parent_id' => $parent->id]);
+        ItemCategory::create(['name' => 'Nine', 'code_segment' => '9', 'parent_id' => $parent->id]);
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto', 'parent_id' => $parent->id])
+            ->assertCreated()
+            ->assertJsonPath('code', '041');
+    });
+
+    test('a level with no free code left is refused with a clear message', function () {
+        $parent = ItemCategory::create(['name' => 'Parent', 'code_segment' => '04', 'child_code_length' => 1]);
+        foreach (range(1, 9) as $n) {
+            ItemCategory::create(['name' => "Child {$n}", 'code_segment' => (string) $n, 'parent_id' => $parent->id]);
+        }
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'One too many', 'parent_id' => $parent->id])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('code_segment');
+
+        expect(ItemCategory::where('name', 'One too many')->exists())->toBeFalse();
+    });
+
+    test('the preview shows the code the next category will get', function () {
+        $parent = ItemCategory::create(['name' => 'Parent', 'code_segment' => '04']);
+        ItemCategory::create(['name' => 'Existing', 'code_segment' => '01', 'parent_id' => $parent->id]);
+
+        ($this->api)()->getJson("/api/v1/item-categories/next-code?parent_id={$parent->id}")
+            ->assertOk()
+            ->assertExactJson(['code_segment' => '02', 'code' => '0402']);
+
+        ($this->api)()->getJson('/api/v1/item-categories/next-code')
+            ->assertOk()
+            ->assertJsonPath('code', '05');
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Auto', 'parent_id' => $parent->id])
+            ->assertCreated()
+            ->assertJsonPath('code', '0402');
+    });
+
+    test('a code typed by hand is still honoured', function () {
+        ItemCategory::create(['name' => 'One', 'code_segment' => '01']);
+
+        ($this->api)()->postJson('/api/v1/item-categories', ['name' => 'Manual', 'code_segment' => '07'])
+            ->assertCreated()
+            ->assertJsonPath('code', '07');
+    });
+});

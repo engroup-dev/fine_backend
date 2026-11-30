@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ItemCategory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 final class ItemCategoryController extends Controller
@@ -43,23 +44,59 @@ final class ItemCategoryController extends Controller
             // segment system (legacy behaviour, e.g. SystemBootstrapSeeder).
             'parent_id' => ['nullable', 'uuid', 'exists:item_categories,id'],
             'name' => ['required', 'string', 'max:255'],
-            'code_segment' => ['required_without:code', 'nullable', 'string', 'max:50'],
-            'code' => ['required_without:code_segment', 'nullable', 'string', 'max:50', 'unique:item_categories,code'],
+            // Sending neither lets the server number the category itself: the
+            // next free segment under its parent.
+            'code_segment' => ['nullable', 'string', 'max:50'],
+            'code' => ['nullable', 'string', 'max:50', 'unique:item_categories,code'],
             'item_type' => ['nullable', 'string', 'in:raw_material,foam_block,cut_template_piece,slice,byproduct_fill,furniture_finished_good,packaging,barrel,pallet'],
             'child_code_length' => ['nullable', 'integer', 'min:1', 'max:10'],
             'description' => ['nullable', 'string'],
         ]);
 
-        if (isset($validated['code_segment'])) {
-            $this->assertCodeSegmentLength($validated['parent_id'] ?? null, $validated['code_segment']);
-            $this->assertCodeAvailable(
-                ItemCategory::buildCode($validated['parent_id'] ?? null, $validated['code_segment']),
-            );
-        }
+        $category = DB::transaction(function () use ($validated): ItemCategory {
+            $parentId = $validated['parent_id'] ?? null;
 
-        $category = ItemCategory::create($validated);
+            if (! isset($validated['code_segment']) && ! isset($validated['code'])) {
+                $validated['code_segment'] = $this->nextCodeSegmentOrFail($parentId);
+            }
+
+            if (isset($validated['code_segment'])) {
+                $this->assertCodeSegmentLength($parentId, $validated['code_segment']);
+                $this->assertCodeAvailable(ItemCategory::buildCode($parentId, $validated['code_segment']));
+            }
+
+            return ItemCategory::create($validated);
+        });
 
         return response()->json($category, 201);
+    }
+
+    /**
+     * The code a new category would get if created now without one — lets the
+     * form show the number before saving. Creation numbers it again, so two
+     * people looking at the same preview still get different codes.
+     */
+    public function nextCode(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'parent_id' => ['nullable', 'uuid', 'exists:item_categories,id'],
+        ]);
+
+        $parentId = $validated['parent_id'] ?? null;
+        $segment = $this->nextCodeSegmentOrFail($parentId);
+
+        return response()->json([
+            'code_segment' => $segment,
+            'code' => ItemCategory::buildCode($parentId, $segment),
+        ]);
+    }
+
+    /** @throws ValidationException when the parent has no free code left at its reserved width. */
+    private function nextCodeSegmentOrFail(?string $parentId): string
+    {
+        return ItemCategory::nextCodeSegment($parentId) ?? throw ValidationException::withMessages([
+            'code_segment' => ['No free category code is left at this level. Increase the parent category\'s child code length, or enter a code manually.'],
+        ]);
     }
 
     public function show(string $id): JsonResponse

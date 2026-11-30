@@ -48,6 +48,56 @@ final class ItemCategory extends Model
         return $parentCode.(string) $codeSegment;
     }
 
+    /**
+     * The next free numeric segment under a parent (or at the root), padded to
+     * the width the parent reserves for its children: one past the highest
+     * numbered sibling, falling back to the lowest gap once that overflows the
+     * width. Deleted categories still own their code, so they count too.
+     *
+     * @return string|null null when every code of that width is taken
+     */
+    public static function nextCodeSegment(?string $parentId): ?string
+    {
+        $width = self::ROOT_CODE_LENGTH;
+
+        if ($parentId !== null) {
+            $width = self::withTrashed()->find($parentId)?->child_code_length ?? self::ROOT_CODE_LENGTH;
+        }
+
+        $highest = self::withTrashed()
+            ->where('parent_id', $parentId)
+            ->whereNotNull('code_segment')
+            ->pluck('code_segment')
+            ->filter(fn (string $segment): bool => ctype_digit($segment))
+            ->map(fn (string $segment): int => (int) $segment)
+            ->max() ?? 0;
+
+        // Codes are unique across the whole table, so a flat-coded category
+        // elsewhere can collide with a generated one — check against them all.
+        $parentCode = self::buildCode($parentId, '');
+        $taken = self::withTrashed()->pluck('code')->flip();
+
+        $last = (10 ** $width) - 1;
+        $number = $highest < $last ? $highest + 1 : 1;
+
+        // Each miss uses up one taken code, so this ends after at most one
+        // pass over the codes in use.
+        for ($tries = 0; $tries <= $taken->count() && $tries < $last; $tries++) {
+            $segment = str_pad((string) $number, $width, '0', STR_PAD_LEFT);
+
+            if (! $taken->has($parentCode.$segment)) {
+                return $segment;
+            }
+
+            $number = $number < $last ? $number + 1 : 1;
+        }
+
+        return null;
+    }
+
+    /** Width of a top-level category's code segment. */
+    public const ROOT_CODE_LENGTH = 2;
+
     protected $fillable = [
         'parent_id',
         'name',

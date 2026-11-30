@@ -491,6 +491,7 @@ Route::prefix('v1')->group(function () {
 
             // Inventory, Stock Lots, Tanks & Work Orders
             Route::middleware(['require.role:owner,foam-manager,foam-operator,cutter-manager,cutter-operator,furniture-manager,assembler,store-manager,pos-cashier,procurement-manager,treasury-officer,accounting-manager,unit_manager,manager,inventory-manager', 'require.module:view-inventory,edit-inventory'])->group(function () {
+                Route::get('/item-categories/next-code', [ItemCategoryController::class, 'nextCode']);
                 Route::apiResource('item-categories', ItemCategoryController::class);
                 Route::apiResource('bundles', BundleController::class);
                 Route::apiResource('inventory-items', InventoryItemController::class);
