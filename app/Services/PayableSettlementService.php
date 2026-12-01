@@ -17,8 +17,9 @@ use InvalidArgumentException;
 /**
  * Paying down the liabilities the operational flows accumulate:
  *
- *   21  Accounts Payable           — credit purchases (intake, overhead, assets)
+ *   21  Accounts Payable           — credit purchases (intake, assets)
  *   221 Suppliers
+ *   223 Accrued Expenses           — overhead expenses recorded on credit
  *   225 Payroll Deductions Payable — withholdings awaiting remittance
  *   226 Wages Payable              — net pay accrued awaiting disbursement
  *   23  Landed Cost Clearing       — customs/freight/transport providers
@@ -29,7 +30,7 @@ use InvalidArgumentException;
  */
 final class PayableSettlementService
 {
-    public const SETTLEABLE = ['21', '221', '225', '226', '23'];
+    public const SETTLEABLE = ['21', '221', OverheadService::ACCRUED_EXPENSES_ACCOUNT, '225', '226', '23'];
 
     public function __construct(
         private readonly AccountingService $accountingService,

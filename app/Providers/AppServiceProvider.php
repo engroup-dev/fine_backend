@@ -59,6 +59,7 @@ use App\Models\WarehouseTransferLine;
 use App\Models\WorkShift;
 use App\Observers\AuditObserver;
 use App\Support\CurrentUnitContext;
+use Illuminate\Foundation\Console\ServeCommand;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -90,6 +91,24 @@ class AppServiceProvider extends ServiceProvider
                 }
             }
         });
+
+        $this->keepTempDirectoryForServedProcess();
+    }
+
+    /**
+     * `artisan serve` drops every environment variable outside its passthrough
+     * list from the PHP server it starts. Without TEMP/TMP, Windows hands that
+     * server the Windows directory as its temp folder, which a normal account
+     * cannot write to — so anything that needs a temp file (SQLite spill
+     * files, uploads, exports) fails with a 500.
+     */
+    private function keepTempDirectoryForServedProcess(): void
+    {
+        ServeCommand::$passthroughVariables = array_values(array_unique([
+            ...ServeCommand::$passthroughVariables,
+            'TEMP',
+            'TMP',
+        ]));
     }
 
     /**

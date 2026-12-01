@@ -35,8 +35,10 @@ final class OverheadExpense extends Model
         'record_version',
     ];
 
+    /** The reference-lookup list staff maintain their expense types in. */
+    public const EXPENSE_TYPES_LOOKUP = 'expense-types';
+
     protected $casts = [
-        'category' => OverheadCategory::class,
         'status' => OverheadExpenseStatus::class,
         'payment_source' => OverheadPaymentSource::class,
         'amount' => 'decimal:4',
@@ -54,6 +56,42 @@ final class OverheadExpense extends Model
     protected static function booted(): void
     {
         self::addGlobalScope(new OperatingUnitOrSharedScope);
+    }
+
+    /**
+     * What an expense may be filed under: the code of an active expense type
+     * from the staff-maintained lookup list, or one of the built-in categories.
+     *
+     * @return list<string>
+     */
+    public static function allowedCategories(): array
+    {
+        $lookupCodes = ReferenceLookup::query()
+            ->category(self::EXPENSE_TYPES_LOOKUP)
+            ->active()
+            ->whereNotNull('code')
+            ->pluck('code')
+            ->all();
+
+        return array_values(array_unique([
+            ...array_column(OverheadCategory::cases(), 'value'),
+            ...$lookupCodes,
+        ]));
+    }
+
+    /**
+     * The category as a person reads it: the expense type's name when the
+     * stored code belongs to the lookup list (active or since retired),
+     * otherwise the stored value itself.
+     */
+    public function categoryLabel(): string
+    {
+        $name = ReferenceLookup::query()
+            ->category(self::EXPENSE_TYPES_LOOKUP)
+            ->where('code', $this->category)
+            ->value('name');
+
+        return $name ?? (string) $this->category;
     }
 
     public function company(): BelongsTo

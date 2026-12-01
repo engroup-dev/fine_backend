@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\v1;
 
 use App\Enums\WarehouseTransferStatus;
 use App\Http\Controllers\Controller;
+use App\Models\InventoryItem;
 use App\Models\Warehouse;
 use App\Models\WarehouseTransfer;
 use App\Rules\ExistsInCurrentUnit;
@@ -58,7 +59,12 @@ final class WarehouseTransferController extends Controller
             return $refusal;
         }
 
-        $transfer = DB::transaction(function () use ($validated, $unitId) {
+        $lines = $this->linesInStockUnits($validated['lines']);
+        if ($lines instanceof JsonResponse) {
+            return $lines;
+        }
+
+        $transfer = DB::transaction(function () use ($validated, $unitId, $lines) {
             $transfer = WarehouseTransfer::create([
                 'operating_unit_id' => $unitId,
                 'transfer_number' => $validated['transfer_number'],
@@ -67,7 +73,7 @@ final class WarehouseTransferController extends Controller
                 'reason' => $validated['reason'] ?? null,
             ]);
 
-            foreach ($validated['lines'] as $line) {
+            foreach ($lines as $line) {
                 $transfer->lines()->create($line);
             }
 
@@ -106,7 +112,12 @@ final class WarehouseTransferController extends Controller
             return $refusal;
         }
 
-        DB::transaction(function () use ($transfer, $validated): void {
+        $lines = $this->linesInStockUnits($validated['lines']);
+        if ($lines instanceof JsonResponse) {
+            return $lines;
+        }
+
+        DB::transaction(function () use ($transfer, $validated, $lines): void {
             $transfer->update([
                 'from_warehouse_id' => $validated['from_warehouse_id'] ?? $transfer->from_warehouse_id,
                 'to_warehouse_id' => $validated['to_warehouse_id'] ?? $transfer->to_warehouse_id,
@@ -116,7 +127,7 @@ final class WarehouseTransferController extends Controller
             // Sync lines by full replacement — same pattern as
             // BundleController::update / ImportOrderController::update.
             $transfer->lines()->delete();
-            foreach ($validated['lines'] as $line) {
+            foreach ($lines as $line) {
                 $transfer->lines()->create($line);
             }
         });
@@ -210,7 +221,55 @@ final class WarehouseTransferController extends Controller
         ], 422);
     }
 
-    /** @return array{transfer_number?: string, from_warehouse_id?: string, to_warehouse_id?: string, reason?: ?string, lines: array<int, array{inventory_item_id: string, quantity: float}>} */
+    /**
+     * Turns each line's entered quantity into the item's stock unit, which is
+     * what a transfer moves. A line may be entered in the stock unit or, for an
+     * item that says how much one container holds, in its container unit
+     * (2 barrels of 200 kg → 400 kg). The entered unit and amount are kept on
+     * the line for display.
+     *
+     * @param  array<int, array{inventory_item_id: string, quantity: float|int|string, uom?: ?string}>  $lines
+     * @return array<int, array{inventory_item_id: string, quantity: float, uom: string, uom_quantity: float}>|JsonResponse
+     */
+    private function linesInStockUnits(array $lines): array|JsonResponse
+    {
+        $items = InventoryItem::withTrashed()
+            ->whereIn('id', array_column($lines, 'inventory_item_id'))
+            ->get()
+            ->keyBy('id');
+
+        $resolved = [];
+
+        foreach ($lines as $line) {
+            $item = $items[$line['inventory_item_id']];
+            $units = $item->quantityUnits();
+            $uom = filled($line['uom'] ?? null) ? (string) $line['uom'] : (string) $item->unit_of_measure;
+
+            if (! isset($units[$uom])) {
+                $stockUnit = (string) $item->unit_of_measure;
+                $message = $uom === $item->primary_uom
+                    ? "Item \"{$item->name}\" has no container capacity set, so a quantity in \"{$uom}\" cannot be converted; enter it in \"{$stockUnit}\"."
+                    : "Item \"{$item->name}\" cannot be transferred in \"{$uom}\"; use ".implode(' or ', array_map(fn (string $unit): string => "\"{$unit}\"", array_keys($units))).'.';
+
+                return response()->json([
+                    'message' => $message,
+                    'code' => 'TRANSFER_UOM_INVALID',
+                    'details' => ['inventory_item_id' => $item->id, 'uom' => $uom, 'allowed' => array_keys($units)],
+                ], 422);
+            }
+
+            $resolved[] = [
+                'inventory_item_id' => $item->id,
+                'quantity' => round((float) $line['quantity'] * $units[$uom], 4),
+                'uom' => $uom,
+                'uom_quantity' => round((float) $line['quantity'], 4),
+            ];
+        }
+
+        return $resolved;
+    }
+
+    /** @return array{transfer_number?: string, from_warehouse_id?: string, to_warehouse_id?: string, reason?: ?string, lines: array<int, array{inventory_item_id: string, quantity: float, uom?: ?string}>} */
     private function validateTransfer(Request $request, bool $sometimes = false): array
     {
         $requiredRule = $sometimes ? 'sometimes' : 'required';
@@ -222,6 +281,8 @@ final class WarehouseTransferController extends Controller
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.inventory_item_id' => ['required', 'uuid', 'exists:inventory_items,id'],
             'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
+            // The unit the quantity is entered in; omitted means the item's stock unit.
+            'lines.*.uom' => ['nullable', 'string', 'max:50'],
         ];
 
         // The number is fixed at creation — it's not part of the editable

@@ -22,7 +22,7 @@ class OverheadExpenseFactory extends Factory
     {
         return [
             'company_id' => Company::factory(),
-            'category' => fake()->randomElement(OverheadCategory::cases()),
+            'category' => fake()->randomElement(OverheadCategory::cases())->value,
             'description' => fake()->sentence(6),
             'amount' => fake()->randomFloat(4, 200, 8000),
             'currency' => 'LYD',

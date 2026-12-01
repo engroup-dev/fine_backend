@@ -438,3 +438,82 @@ test('a completed transfer full movement history is retrievable via the generic 
     $response->assertOk();
     expect($response->json())->toHaveCount(2);
 });
+
+// A line's quantity may be entered in the item's stock unit or — when the item
+// says how much one container holds — in its container unit. Stock always
+// moves in the stock unit.
+describe('units of measure on transfer lines', function () {
+    beforeEach(function () {
+        $this->drum = InventoryItem::create([
+            'name' => 'Polyol', 'code' => 'POLY-1', 'item_type' => 'raw_material',
+            'unit_of_measure' => 'kg', 'primary_uom' => 'barrel', 'secondary_uom' => 'kg', 'container_capacity' => 200,
+        ]);
+
+        $this->draft = fn (array $line) => ($this->asUser)()->postJson('/api/v1/warehouse-transfers', ($this->draftPayload)([
+            'from_warehouse_id' => $this->warehouseA->id,
+            'to_warehouse_id' => $this->warehouseB->id,
+            'lines' => [$line],
+        ]));
+    });
+
+    test('a line with no unit is in the item stock unit', function () {
+        ($this->draft)(['inventory_item_id' => $this->itemA->id, 'quantity' => 12.5])
+            ->assertCreated()
+            ->assertJsonPath('lines.0.quantity', '12.5000')
+            ->assertJsonPath('lines.0.uom', 'kg')
+            ->assertJsonPath('lines.0.uom_quantity', '12.5000');
+    });
+
+    test('a line entered in the container unit is converted to the stock unit', function () {
+        ($this->draft)(['inventory_item_id' => $this->drum->id, 'quantity' => 2, 'uom' => 'barrel'])
+            ->assertCreated()
+            ->assertJsonPath('lines.0.quantity', '400.0000')
+            ->assertJsonPath('lines.0.uom', 'barrel')
+            ->assertJsonPath('lines.0.uom_quantity', '2.0000');
+    });
+
+    test('completing a transfer entered in barrels moves the kilograms', function () {
+        StockLot::factory()->create([
+            'inventory_item_id' => $this->drum->id, 'warehouse_id' => $this->warehouseA->id,
+            'quantity' => 500, 'status' => 'available',
+        ]);
+
+        $id = ($this->draft)(['inventory_item_id' => $this->drum->id, 'quantity' => 2, 'uom' => 'barrel'])->json('id');
+
+        ($this->asUser)()->postJson("/api/v1/warehouse-transfers/{$id}/complete")->assertOk();
+
+        $left = StockLot::where('warehouse_id', $this->warehouseA->id)->where('inventory_item_id', $this->drum->id)->sum('quantity');
+        $moved = StockLot::where('warehouse_id', $this->warehouseB->id)->where('inventory_item_id', $this->drum->id)->sum('quantity');
+
+        expect((float) $left)->toBe(100.0)->and((float) $moved)->toBe(400.0);
+    });
+
+    test('a unit the item does not have is refused and nothing is saved', function (array $item, string $uom) {
+        $target = InventoryItem::create(['name' => 'Target', 'code' => 'TGT-1', 'item_type' => 'raw_material', ...$item]);
+
+        ($this->draft)(['inventory_item_id' => $target->id, 'quantity' => 2, 'uom' => $uom])
+            ->assertUnprocessable()
+            ->assertJsonPath('code', 'TRANSFER_UOM_INVALID')
+            ->assertJsonPath('details.allowed', ['kg']);
+
+        expect(WarehouseTransfer::count())->toBe(0);
+    })->with([
+        'unknown unit' => [['unit_of_measure' => 'kg'], 'litre'],
+        'container unit without a capacity to convert by' => [['unit_of_measure' => 'kg', 'primary_uom' => 'barrel'], 'barrel'],
+    ]);
+
+    test('editing a draft converts its new lines too', function () {
+        $id = ($this->draft)(['inventory_item_id' => $this->drum->id, 'quantity' => 2, 'uom' => 'barrel'])->json('id');
+
+        ($this->asUser)()->putJson("/api/v1/warehouse-transfers/{$id}", [
+            'lines' => [
+                ['inventory_item_id' => $this->drum->id, 'quantity' => 3, 'uom' => 'barrel'],
+                ['inventory_item_id' => $this->drum->id, 'quantity' => 50, 'uom' => 'kg'],
+            ],
+        ])
+            ->assertOk()
+            ->assertJsonPath('lines.0.quantity', '600.0000')
+            ->assertJsonPath('lines.1.quantity', '50.0000')
+            ->assertJsonPath('lines.1.uom', 'kg');
+    });
+});

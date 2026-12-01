@@ -42,7 +42,7 @@ class OverheadSeeder extends Seeder
                 'id' => (string) Str::uuid(),
                 'company_id' => $company->id,
                 'operating_unit_id' => $unit?->id,
-                'category' => $categories[($i - 1) % count($categories)],
+                'category' => $categories[($i - 1) % count($categories)]->value,
                 'description' => fake()->sentence(5),
                 'amount' => fake()->randomFloat(4, 200, 8000),
                 'currency' => 'LYD',
