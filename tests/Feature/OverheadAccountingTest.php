@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\AllocationMethod;
+use App\Models\Account;
 use App\Models\Company;
 use App\Models\Employee;
 use App\Models\Entity;
@@ -88,7 +89,46 @@ test('recording a unit expense posts overhead against cash tagged to the unit', 
         ->and($credit->operating_unit_id)->toBe($this->foamUnit->id);
 });
 
-test('a company-wide payable expense credits accounts payable with no unit tag', function () {
+test('an expense on credit is recorded when accounts payable holds supplier sub-accounts, and is then paid off', function () {
+    // Real charts hang each supplier's account under 21, which makes it a header.
+    $payable = Account::where('account_code', '21')->sole();
+    Account::create([
+        'chart_of_accounts_id' => $payable->chart_of_accounts_id,
+        'account_code' => '211005',
+        'name' => 'Supplier sub-account',
+        'type' => $payable->type,
+        'currency' => 'LYD',
+        'parent_account_id' => $payable->id,
+    ]);
+
+    $response = $this->actingAs($this->owner)->postJson('/api/v1/overhead-expenses', [
+        'category' => 'rent',
+        'amount' => 400,
+        'expense_date' => now()->toDateString(),
+        'payment_source' => 'payable',
+        'is_company_wide' => true,
+    ])->assertStatus(201);
+
+    $entry = JournalEntry::where('source_document_id', $response->json('id'))->sole();
+    $credit = $entry->lines()->with('account')->get()->firstWhere(fn ($l) => (float) $l->credit > 0);
+    expect($credit->account->account_code)->toBe('223');
+
+    $outstanding = fn (): float => (float) collect(
+        $this->actingAs($this->owner)->getJson('/api/v1/payable-settlements/outstanding')->json('data')
+    )->firstWhere('account_code', '223')['outstanding'];
+
+    expect($outstanding())->toBe(400.0);
+
+    $this->actingAs($this->owner)->postJson('/api/v1/payable-settlements', [
+        'account_code' => '223',
+        'amount' => 400,
+        'cash_account_id' => $this->treasury->id,
+    ])->assertStatus(201);
+
+    expect($outstanding())->toBe(0.0);
+});
+
+test('a company-wide payable expense credits accrued expenses with no unit tag', function () {
     $response = $this->actingAs($this->owner)->postJson('/api/v1/overhead-expenses', [
         'category' => 'rent',
         'amount' => 5000,
@@ -102,7 +142,7 @@ test('a company-wide payable expense credits accounts payable with no unit tag',
     $entry = JournalEntry::where('source_document_id', $response->json('id'))->sole();
     $credit = $entry->lines()->with('account')->get()->firstWhere(fn ($l) => (float) $l->credit > 0);
 
-    expect($credit->account->account_code)->toBe('21')
+    expect($credit->account->account_code)->toBe('223')
         ->and($credit->operating_unit_id)->toBeNull();
 });
 

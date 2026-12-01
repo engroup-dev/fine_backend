@@ -23,6 +23,14 @@ use InvalidArgumentException;
  */
 final class OverheadService
 {
+    /**
+     * An expense recorded on credit accrues here (مصروفات مستحقة الدفع) until
+     * it is paid from the payables screen. It is a plain leaf of its own:
+     * Accounts Payable (21) holds the suppliers' sub-accounts on real charts,
+     * so it cannot take a posting.
+     */
+    public const ACCRUED_EXPENSES_ACCOUNT = '223';
+
     public function __construct(
         private readonly AccountingService $accountingService,
     ) {}
@@ -34,7 +42,10 @@ final class OverheadService
      */
     public function recordExpense(array $data): OverheadExpense
     {
-        $creditAccountCode = OverheadPaymentSource::from($data['payment_source'])->accountCode($data['cash_account_id'] ?? null);
+        $paymentSource = OverheadPaymentSource::from($data['payment_source']);
+        $creditAccountCode = $paymentSource === OverheadPaymentSource::Payable
+            ? self::ACCRUED_EXPENSES_ACCOUNT
+            : $paymentSource->accountCode($data['cash_account_id'] ?? null);
 
         return DB::transaction(function () use ($data, $creditAccountCode) {
             $expense = OverheadExpense::create([
