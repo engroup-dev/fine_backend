@@ -9,6 +9,7 @@ use App\Enums\ProductionBatchStatus;
 use App\Exceptions\LedgerRuleException;
 use App\Exceptions\OptimisticLockConflictException;
 use App\Models\AssemblyOrder;
+use App\Models\AssemblyOrderLaborLog;
 use App\Models\AssemblyOrderLine;
 use App\Models\Bundle;
 use App\Models\InventoryItem;
@@ -19,6 +20,7 @@ use App\Models\StockLot;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Support\InventoryAccounts;
+use App\Support\LedgerAccounts;
 use App\Support\LotSize;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
@@ -317,6 +319,10 @@ final class AssemblyOrderService
                 }
             }
 
+            // FUR-06: the labour logged on the order joins the product's cost.
+            $laborCost = round((float) AssemblyOrderLaborLog::query()->where('assembly_order_id', $locked->id)->sum('amount'), 4);
+            $totalCost = round($totalCost + $laborCost, 4);
+
             $quantity = round((float) $locked->quantity, 4);
             $bin = ItemStockLevel::binFor($finishedItem->id, $locked->output_warehouse_id);
             $outputs = self::finishedLots('FG-'.$locked->number, $quantity, $totalCost);
@@ -373,6 +379,16 @@ final class AssemblyOrderService
                     ];
                 }
 
+                if ($laborCost > 0) {
+                    // Payroll expensed these wages to 57; 58 moves them into the product.
+                    $journalLines[] = [
+                        'account_code' => LedgerAccounts::APPLIED_LABOR,
+                        'credit' => $laborCost,
+                        'operating_unit_id' => $unitId,
+                        'memo' => 'labour logged on the order',
+                    ];
+                }
+
                 $entry = $this->accountingService->postJournal(
                     "Furniture assembly order {$locked->number}: {$quantity} {$finishedItem->code} assembled",
                     $journalLines,
@@ -390,6 +406,7 @@ final class AssemblyOrderService
 
             $locked->status = AssemblyOrderStatus::Completed;
             $locked->total_cost = $totalCost;
+            $locked->labor_cost = $laborCost;
             $locked->finished_stock_lot_id = $finishedLot->id;
             $locked->journal_entry_id = $entry?->id;
             $locked->completed_by_user_id = $user->id;
@@ -441,6 +458,8 @@ final class AssemblyOrderService
             'completedBy:id,name',
             'lines.inventoryItem:id,name,code,item_type,unit_of_measure',
             'lines.stockLot:id,lot_number,quantity,unit_cost,status,warehouse_id,bin_location',
+            'laborLogs.employee:id,entity_id,labor_role',
+            'laborLogs.employee.entity:id,name',
         ]);
 
         $lines = $order->lines
@@ -475,10 +494,19 @@ final class AssemblyOrderService
             'created_by' => $order->createdBy,
             'completed_by' => $order->completedBy,
             'lines' => $lines,
+            'labor_logs' => $order->laborLogs->map(fn (AssemblyOrderLaborLog $log): array => [
+                ...$log->withoutRelations()->toArray(),
+                'employee_name' => $log->employee?->entity?->name,
+            ])->all(),
             'summary' => [
                 'lines_total' => count($lines),
                 'total_cost' => $total,
                 'unit_cost' => $total === null ? null : round($total / (float) $order->quantity, 4),
+                // A draft's labour so far; a completed order's labour as costed.
+                'labor_cost' => $order->labor_cost !== null
+                    ? round((float) $order->labor_cost, 4)
+                    : round((float) $order->laborLogs->sum('amount'), 4),
+                'materials_cost' => $total === null ? null : round($total - (float) ($order->labor_cost ?? 0), 4),
             ],
         ];
     }

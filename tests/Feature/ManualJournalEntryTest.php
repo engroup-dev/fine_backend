@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Models\Account;
+use App\Models\Client;
 use App\Models\Company;
 use App\Models\JournalEntry;
+use App\Models\JournalLine;
 use App\Models\OperatingUnit;
 use App\Models\Role;
 use App\Models\UnitBlueprint;
@@ -164,4 +167,35 @@ test('manual entries surface through the manual_only filter', function () {
 
     expect($listed)->toHaveCount(1)
         ->and($listed[0]['is_manual'])->toBeTrue();
+});
+
+test('an opening entry on a client account reaches the client balance without picking the client', function () {
+    $client = $this->actingAs($this->owner)
+        ->postJson('/api/v1/clients', ['name' => 'Monahan PLC', 'operating_unit_id' => $this->unit->id])
+        ->assertCreated()
+        ->json('data');
+
+    $accountCode = Account::whereKey(Client::withoutGlobalScopes()->whereKey($client['id'])->value('account_id'))->value('account_code');
+
+    $this->actingAs($this->owner)
+        ->postJson('/api/v1/journal-entries', [
+            'description' => 'رصيد افتتاحي',
+            'entry_type' => 'opening',
+            'lines' => [
+                ['account_code' => $accountCode, 'debit' => 3000],
+                ['account_code' => '34', 'credit' => 3000],
+            ],
+        ])
+        ->assertCreated();
+
+    $line = JournalLine::whereHas('account', fn ($q) => $q->where('account_code', $accountCode))->sole();
+    expect($line->client_id)->toBe($client['id'])
+        ->and($line->operating_unit_id)->toBe($this->unit->id);
+
+    $row = collect($this->actingAs($this->owner)
+        ->getJson('/api/v1/reports/partner-balances?type=clients')
+        ->assertOk()
+        ->json('rows'))->firstWhere('id', $client['id']);
+
+    expect((float) $row['net_balance'])->toBe(3000.0);
 });

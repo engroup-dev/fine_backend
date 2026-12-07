@@ -55,14 +55,16 @@ final class StockIssueService
         string $referenceType,
         string $referenceId,
         string $reason,
+        ?string $warehouseId = null,
     ): array {
         // withoutGlobalScopes on both levels: the caller's unit context must not
         // leak into the warehouse subquery, or a restock could never see the
-        // *source* unit's stock.
+        // *source* unit's stock. A named warehouse narrows the draw to that store.
         $lots = StockLot::withoutGlobalScopes()
             ->where('inventory_item_id', $itemId)
             ->where('status', 'available')
             ->whereHas('warehouse', fn ($q) => $q->withoutGlobalScopes()->where('operating_unit_id', $unitId))
+            ->when($warehouseId !== null, fn ($q) => $q->where('warehouse_id', $warehouseId))
             ->orderBy('created_at')
             ->lockForUpdate()
             ->get();

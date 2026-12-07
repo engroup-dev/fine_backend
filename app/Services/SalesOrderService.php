@@ -39,7 +39,7 @@ class SalesOrderService
             }
 
             // Fails early (before any draw) when the store has nowhere to put it.
-            $this->stockIssueService->receivingWarehouse($locked->requesting_unit_id);
+            $this->stockIssueService->receivingWarehouse($locked->requesting_unit_id, $locked->destination_warehouse_id);
 
             $costByAccount = [];
             $totalCost = 0.0;
@@ -52,12 +52,13 @@ class SalesOrderService
                     'InternalRestockRequest',
                     $locked->id,
                     'restock_transfer_out',
+                    $locked->source_warehouse_id,
                 );
 
                 $this->stockIssueService->land(
                     $portions,
                     $locked->requesting_unit_id,
-                    null,
+                    $locked->destination_warehouse_id,
                     'RST-'.$locked->request_number.'-L'.($position + 1),
                     'InternalRestockRequest',
                     $locked->id,

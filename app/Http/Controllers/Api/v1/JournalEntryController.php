@@ -8,6 +8,7 @@ use App\Enums\JournalEntryType;
 use App\Exceptions\LedgerRuleException;
 use App\Http\Controllers\Concerns\ResolvesReportScope;
 use App\Http\Controllers\Controller;
+use App\Models\Account;
 use App\Models\Client;
 use App\Models\Employee;
 use App\Models\JournalEntry;
@@ -161,7 +162,7 @@ class JournalEntryController extends Controller
         try {
             $entry = $this->accountingService->postJournal(
                 $validated['description'],
-                $this->defaultEmployeeUnits($this->defaultClientUnits($validated['lines'])),
+                $this->defaultEmployeeUnits($this->defaultClientUnits($this->inferClientsFromAccounts($validated['lines']))),
                 isManual: true,
                 userId: $user->id,
                 entryDate: $validated['entry_date'] ?? null,
@@ -175,6 +176,45 @@ class JournalEntryController extends Controller
         }
 
         return response()->json($entry->load('createdBy'), 201);
+    }
+
+    /**
+     * A line on a client's own receivable sub-account belongs to that client,
+     * even when the operator left the client field empty. Without the tag the
+     * amount sits on the account but never reaches the client's balance,
+     * statement or aging — an opening balance entered that way would vanish
+     * from every customer report.
+     *
+     * @param  array<int, array<string, mixed>>  $lines
+     * @return array<int, array<string, mixed>>
+     */
+    private function inferClientsFromAccounts(array $lines): array
+    {
+        $codes = collect($lines)
+            ->filter(fn (array $line) => ($line['client_id'] ?? null) === null)
+            ->pluck('account_code')
+            ->unique()
+            ->all();
+
+        if ($codes === []) {
+            return $lines;
+        }
+
+        $accountIdByCode = Account::whereIn('account_code', $codes)->pluck('id', 'account_code');
+
+        // A client of another unit is still that account's owner, so no unit scope.
+        $clientByAccount = Client::withoutGlobalScope(OperatingUnitScope::class)
+            ->whereIn('account_id', $accountIdByCode->values()->all())
+            ->pluck('id', 'account_id');
+
+        return array_map(function (array $line) use ($accountIdByCode, $clientByAccount): array {
+            if (($line['client_id'] ?? null) === null) {
+                $accountId = $accountIdByCode[$line['account_code']] ?? null;
+                $line['client_id'] = $accountId === null ? null : ($clientByAccount[$accountId] ?? null);
+            }
+
+            return $line;
+        }, $lines);
     }
 
     /**

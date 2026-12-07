@@ -225,6 +225,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/reports/partner-balances', [PartnerReportController::class, 'balances']);
                 Route::get('/reports/partner-statement', [PartnerReportController::class, 'statement']);
                 Route::get('/reports/sales-margin', [SalesMarginReportController::class, 'index']);
+                Route::get('/reports/sale-cost-breakdown/{id}', [SalesMarginReportController::class, 'saleBreakdown'])->whereUuid('id');
                 Route::get('/overhead-expenses', [OverheadExpenseController::class, 'index']);
                 Route::get('/fixed-assets', [FixedAssetController::class, 'index']);
                 Route::get('/fixed-assets/{id}', [FixedAssetController::class, 'show']);
@@ -288,6 +289,8 @@ Route::prefix('v1')->group(function () {
             Route::middleware(['require.role:owner,procurement-manager,treasury-officer,accounting-manager,hr-manager,inventory-manager,foam-manager,cutter-manager,furniture-manager,store-manager,unit_manager,manager', 'require.module:view-procurement,edit-procurement'])->group(function () {
                 // W5-07: merge a duplicate supplier into another (the source is soft-deleted).
                 Route::post('/suppliers/{id}/merge', [SupplierController::class, 'merge'])->whereUuid('id');
+                // What was owed to (or advanced to) the supplier before go-live; posts once.
+                Route::post('/suppliers/{id}/opening-balance', [SupplierController::class, 'openingBalance'])->whereUuid('id');
                 Route::apiResource('suppliers', SupplierController::class);
                 Route::apiResource('purchase-orders', PurchaseOrderController::class)->only(['index', 'store', 'show', 'update']);
                 Route::post('/purchase-orders/{id}/transition', [PurchaseOrderController::class, 'transition']);
@@ -410,6 +413,9 @@ Route::prefix('v1')->group(function () {
             Route::middleware(['require.role:owner,furniture-manager,assembler', 'require.module:view-furniture,edit-furniture'])->group(function () {
                 Route::post('/assembly-orders/{id}/complete', [AssemblyOrderController::class, 'complete'])->whereUuid('id');
                 Route::post('/assembly-orders/{id}/cancel', [AssemblyOrderController::class, 'cancel'])->whereUuid('id');
+                // FUR-06: workshop hours on a draft order, costed at the role's rate.
+                Route::post('/assembly-orders/{id}/labor-logs', [AssemblyOrderController::class, 'storeLaborLog'])->whereUuid('id');
+                Route::delete('/assembly-orders/{id}/labor-logs/{logId}', [AssemblyOrderController::class, 'destroyLaborLog'])->whereUuid('id')->whereUuid('logId');
             });
 
             // Cross-module material requests — visible to furniture/cutter/foam
@@ -525,6 +531,8 @@ Route::prefix('v1')->group(function () {
                 Route::get('/inventory/ledger/{warehouseId}', [InventoryMovementController::class, 'ledger']);
                 Route::get('/inventory/items/{id}/movement-card', [StockMovementCardController::class, 'show']);
                 Route::get('/internal-restock-requests', [InternalRestockController::class, 'index']);
+                // The stores a restock may name on the other unit's side (names only).
+                Route::get('/internal-restock-requests/unit-warehouses/{unitId}', [InternalRestockController::class, 'unitWarehouses'])->whereUuid('unitId');
                 Route::post('/internal-restock-requests', [InternalRestockController::class, 'store']);
                 Route::put('/internal-restock-requests/{id}/approve', [InternalRestockController::class, 'approve']);
                 Route::put('/internal-restock-requests/{id}/reject', [InternalRestockController::class, 'reject']);

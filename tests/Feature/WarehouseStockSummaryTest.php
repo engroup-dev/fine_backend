@@ -144,3 +144,26 @@ test('warehouse stock summary is empty for a warehouse with no available stock',
     expect($response->json('rows'))->toBe([]);
     expect((float) $response->json('total_value'))->toBe(0.0);
 });
+
+test('warehouse stock summary shows each item\'s wholesale and selling price beside its average cost', function () {
+    $this->itemA->update(['wholesale_price' => 14.5, 'selling_price' => 18, 'cost_price' => 11]);
+
+    StockLot::factory()->create([
+        'inventory_item_id' => $this->itemA->id,
+        'warehouse_id' => $this->warehouse->id,
+        'quantity' => 10,
+        'unit_cost' => 12.00,
+        'status' => 'available',
+    ]);
+
+    $row = collect($this->actingAs($this->user)
+        ->withHeader('X-Operating-Unit-ID', $this->unit->id)
+        ->getJson("/api/v1/warehouses/{$this->warehouse->id}/stock-summary")
+        ->assertOk()
+        ->json('rows'))->firstWhere('inventory_item_id', $this->itemA->id);
+
+    expect((float) $row['avg_unit_cost'])->toBe(12.0)
+        ->and((float) $row['wholesale_price'])->toBe(14.5)
+        ->and((float) $row['selling_price'])->toBe(18.0)
+        ->and((float) $row['standard_cost'])->toBe(11.0);
+});

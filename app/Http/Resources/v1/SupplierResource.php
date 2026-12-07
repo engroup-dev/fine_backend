@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\v1;
 
+use App\Models\JournalEntry;
+use App\Services\SupplierOpeningBalanceService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -28,6 +30,14 @@ final class SupplierResource extends JsonResource
             // W5-07: the supplier's party; the tax number lives on the entity.
             'entity_id' => $this->entity_id,
             'tax_number' => $this->relationLoaded('entity') ? $this->entity?->tax_number : null,
+            // Posted once from the supplier screen; the button goes once it is.
+            // The list selects it as a subquery; a single supplier asks directly.
+            'opening_balance_posted' => array_key_exists('opening_balance_posted', $this->resource->getAttributes())
+                ? (bool) $this->resource->getAttributes()['opening_balance_posted']
+                : JournalEntry::query()
+                    ->where('source_document_type', SupplierOpeningBalanceService::SOURCE_TYPE)
+                    ->where('source_document_id', $this->id)
+                    ->exists(),
             'record_version' => $this->record_version,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),

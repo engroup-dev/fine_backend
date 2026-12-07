@@ -15,6 +15,7 @@ use App\Models\BankHold;
 use App\Models\CashAccount;
 use App\Models\FxRate;
 use App\Models\GoodsReceipt;
+use App\Models\InventoryMovement;
 use App\Models\LandedCostLine;
 use App\Models\PaymentRequest;
 use App\Models\PurchaseOrder;
@@ -25,6 +26,8 @@ use App\Models\Supplier;
 use App\Models\Warehouse;
 use App\Support\InventoryAccounts;
 use App\Support\LedgerAccounts;
+use App\Support\SalesAccounts;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -555,6 +558,17 @@ final class PurchaseOrderStateService
 
             $order->update(['status' => PurchaseOrderStatus::Received]);
 
+            // User note (Dec 2026): received goods must be in the warehouse
+            // straight away, not only once every landed cost is approved and
+            // paid at close. The goods enter at their booked value now; the
+            // landed costs follow them onto the lots at close.
+            if ($order->kind !== PurchaseOrderKind::Local && $this->canValueAtReceipt($order)) {
+                $order->setRelation('goodsReceipt', $receipt);
+                $this->postReceiptJournal($order);
+                $this->materialiseForeignLots($order, $order->resolveDestinationWarehouseId() ?? $warehouseId, $this->bookedValuePerUnit($order));
+                $receipt->update(['stocked_at_receipt' => true]);
+            }
+
             return $receipt;
         });
     }
@@ -712,27 +726,36 @@ final class PurchaseOrderStateService
     {
         return DB::transaction(function () use ($order) {
             if ($order->status !== PurchaseOrderStatus::Received) {
-                throw new InvalidStateTransitionException('Order must be in received status to complete.');
+                throw new InvalidStateTransitionException('لا يُغلق أمر الاستيراد إلا بعد استلام البضاعة.');
             }
 
             if (! $order->goodsReceipt) {
-                throw new InvalidArgumentException('Goods receipt must exist to complete order.');
+                throw new InvalidArgumentException('لا يوجد إيصال استلام لهذا الأمر؛ أكّد الاستلام بالمخزن أولاً.');
             }
 
             $unconfirmedLines = $order->landedCostLines()->where('is_confirmed', false)->count();
             if ($unconfirmedLines > 0) {
-                throw new InvalidArgumentException('All landed cost lines must be confirmed before completing order.');
+                throw new InvalidArgumentException(
+                    "لا يُغلق أمر الاستيراد قبل اعتماد كل التكاليف الإضافية وتأكيد دفعها — بقي {$unconfirmedLines} بند غير مؤكد."
+                );
             }
 
-            // ACC-02/ACC-10: the purchase enters the ledger here, on Complete,
-            // or not at all. Posting before the status flip keeps the guard
-            // fatal — a completion that cannot post is refused, not skipped.
-            $this->postCompletionJournal($order);
+            if ($this->stockedAtReceipt($order)) {
+                // The goods and their supplier cost entered at receipt; close
+                // adds the confirmed landed costs onto whatever is still on hand.
+                $this->postLandedCostsOntoLots($order);
+            } else {
+                // Orders received before stock moved to receipt (or received
+                // with no executed payment to value them): the whole purchase
+                // enters here, as it always did.
+                // ACC-02/ACC-10: posting before the status flip keeps the guard
+                // fatal — a completion that cannot post is refused, not skipped.
+                $this->postCompletionJournal($order);
 
-            // Materialise the line items into the destination warehouse.
-            // `postCompletionJournal()` already posted the inventory DR on
-            // each item type's account (INV-11).
-            $this->routeGoodsIntoWarehouse($order);
+                // `postCompletionJournal()` already posted the inventory DR on
+                // each item type's account (INV-11).
+                $this->routeGoodsIntoWarehouse($order);
+            }
 
             $order->update(['status' => PurchaseOrderStatus::Complete]);
 
@@ -1095,8 +1118,25 @@ final class PurchaseOrderStateService
 
         // Foreign flow: per-unit landed value already posted by
         // postCompletionJournal(); here we just materialise the lots.
-        $perUnit = $this->computeLandedValuePerUnit($order);
-        foreach ($items as $item) {
+        $this->materialiseForeignLots($order, $warehouseId, $this->computeLandedValuePerUnit($order));
+    }
+
+    /**
+     * One lot per line item in the destination warehouse, each unit at the
+     * given value (the import's goods are valued as one pool).
+     */
+    private function materialiseForeignLots(PurchaseOrder $order, ?string $warehouseId, float $perUnit): void
+    {
+        if ($warehouseId === null) {
+            throw new InvalidArgumentException('Destination warehouse must be set before the goods can be stocked.');
+        }
+
+        $warehouse = Warehouse::query()->withoutGlobalScope(OperatingUnitScope::class)->whereKey($warehouseId)->first();
+        if ($warehouse === null || (string) $warehouse->operating_unit_id !== (string) $order->operating_unit_id) {
+            throw new InvalidArgumentException('The receiving warehouse must belong to the order\'s operating unit.');
+        }
+
+        foreach ($order->items()->get() as $item) {
             $this->stockLotService->intake([
                 'inventory_item_id' => $item->inventory_item_id,
                 'warehouse_id' => $warehouseId,
@@ -1107,6 +1147,319 @@ final class PurchaseOrderStateService
                 'purchase_order_id' => $order->id,
             ]);
         }
+    }
+
+    /**
+     * The order's goods already entered stock and the ledger at receipt.
+     */
+    private function stockedAtReceipt(PurchaseOrder $order): bool
+    {
+        return (bool) $order->goodsReceipt?->stocked_at_receipt;
+    }
+
+    /**
+     * Valuing the goods at receipt needs the rate treasury settled at; an
+     * order received without an executed payment (legacy data) keeps the
+     * old path and stocks at close.
+     */
+    private function canValueAtReceipt(PurchaseOrder $order): bool
+    {
+        // An order without line items has nothing to put on a lot.
+        if (! $order->items()->exists()) {
+            return false;
+        }
+
+        $functionalCurrency = $order->operatingUnit?->company?->default_currency ?? 'LYD';
+
+        if ($order->currency === $functionalCurrency) {
+            return $order->paymentRequests()->where('status', PaymentRequestStatus::Paid)->exists();
+        }
+
+        return $order->paymentRequests()
+            ->where('status', PaymentRequestStatus::Paid)
+            ->whereNotNull('fx_rate_used')
+            ->exists();
+    }
+
+    /**
+     * The goods' booked value (supplier cost at the booked rate) and what the
+     * supplier was actually settled — the same figures the completion
+     * journal has always used, without the landed costs.
+     *
+     * @return array{supplier_cost_fc: float, booked_cost: float, settled: float}
+     */
+    private function goodsValuation(PurchaseOrder $order): array
+    {
+        $functionalCurrency = $order->operatingUnit?->company?->default_currency ?? 'LYD';
+
+        $supplierCostFc = $order->totalCost();
+        $this->realizedFxRate($order, $functionalCurrency);
+        $settled = $this->settledLyd($order, $functionalCurrency);
+        $bookedRate = $this->bookedFxRate($order, $functionalCurrency);
+
+        return [
+            'supplier_cost_fc' => $supplierCostFc,
+            'booked_cost' => $bookedRate !== null ? round($supplierCostFc * $bookedRate, 4) : $settled,
+            'settled' => $settled,
+        ];
+    }
+
+    private function bookedValuePerUnit(PurchaseOrder $order): float
+    {
+        $receivedQty = (float) ($order->goodsReceipt?->received_qty ?? 0);
+
+        return $receivedQty > 0.0 ? round($this->goodsValuation($order)['booked_cost'] / $receivedQty, 4) : 0.0;
+    }
+
+    /**
+     * Receipt, foreign flow — the goods reach the ledger with the stock:
+     *
+     *   DR  inventory (INV-11: item type's account)   booked supplier cost
+     *   DR  53 FX Loss / CR 42 FX Gain                 settled vs booked
+     *   CR  supplier side (15 or its own account)      settled amount
+     *
+     * Landed costs are posted at close by postLandedCostsOntoLots().
+     */
+    private function postReceiptJournal(PurchaseOrder $order): void
+    {
+        $functionalCurrency = $order->operatingUnit?->company?->default_currency ?? 'LYD';
+        ['supplier_cost_fc' => $supplierCostFc, 'booked_cost' => $bookedCost, 'settled' => $settled] = $this->goodsValuation($order);
+        $fxDifference = round($settled - $bookedCost, 4);
+        $receivedQty = (float) $order->goodsReceipt->received_qty;
+        $perUnit = $receivedQty > 0.0 ? round($bookedCost / $receivedQty, 4) : 0.0;
+
+        $lines = [];
+        foreach ($this->inventoryValueByAccount($order, $bookedCost) as $accountCode => $amount) {
+            $lines[] = [
+                'account_code' => (string) $accountCode,
+                'debit' => $amount,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => "{$receivedQty} received at {$perUnit}/unit (before landed costs)",
+            ];
+        }
+
+        if ($fxDifference > 0) {
+            $lines[] = [
+                'account_code' => LedgerAccounts::FX_LOSS,
+                'debit' => $fxDifference,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => "booked {$bookedCost}, settled {$settled}",
+            ];
+        }
+
+        $supplierLine = [
+            'account_code' => $this->lockClearingAccountCode($order),
+            'credit' => $settled,
+            'operating_unit_id' => $order->operating_unit_id,
+            'memo' => $order->supplier?->name,
+        ];
+
+        if ($order->currency !== $functionalCurrency) {
+            $supplierLine['currency'] = $order->currency;
+            $supplierLine['original_amount'] = $supplierCostFc;
+        }
+
+        $lines[] = $supplierLine;
+
+        if ($fxDifference < 0) {
+            $lines[] = [
+                'account_code' => LedgerAccounts::FX_GAIN,
+                'credit' => -$fxDifference,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => "booked {$bookedCost}, settled {$settled}",
+            ];
+        }
+
+        $this->accountingService->postJournal(
+            "Import order from {$order->supplier?->name} received",
+            $lines,
+            'PurchaseOrder',
+            $order->id,
+            $order->operatingUnit?->company_id,
+        );
+    }
+
+    /**
+     * Close, for goods stocked at receipt: the confirmed landed costs join
+     * the goods. Each unit of the import carries the same share
+     * (landed total / received quantity). Units still on hand — in the
+     * receiving warehouse, or moved on by transfer or restock (followed
+     * through source_stock_lot_id, same item) — have their lot cost raised,
+     * with a zero-quantity `revaluation` movement as the trail (INV-06), and
+     * the value debits their item account in the unit that holds them.
+     * The share of units already consumed or sold goes to cost of sales (51).
+     *
+     *   DR  inventory (per account, per holding unit)   share on hand
+     *   DR  51 Cost of Sales                            share already used
+     *   CR  23 Landed Cost Clearing                     each confirmed line
+     */
+    private function postLandedCostsOntoLots(PurchaseOrder $order): void
+    {
+        $functionalCurrency = $order->operatingUnit?->company?->default_currency ?? 'LYD';
+        $clearingLines = [];
+        $landedTotal = 0.0;
+
+        $landedCostLines = $order->landedCostLines()
+            ->where('is_confirmed', true)
+            ->where('type', '!=', LandedCostType::SupplierPrice)
+            ->get();
+
+        foreach ($landedCostLines as $line) {
+            $amount = $this->landedCostInFunctionalCurrency($line, $order, $functionalCurrency, $this->realizedFxRate($order, $functionalCurrency));
+
+            if ($amount <= 0.0) {
+                continue;
+            }
+
+            $landedTotal = round($landedTotal + $amount, 4);
+            $clearingLine = [
+                'account_code' => '23',
+                'credit' => $amount,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => $line->type->value,
+            ];
+
+            if ($line->currency !== null && $line->currency !== '' && strtoupper($line->currency) !== strtoupper($functionalCurrency)) {
+                $clearingLine['currency'] = $line->currency;
+                $clearingLine['original_amount'] = (float) $line->amount;
+            }
+
+            $clearingLines[] = $clearingLine;
+        }
+
+        if ($landedTotal <= 0.0) {
+            return;
+        }
+
+        $receivedQty = (float) ($order->goodsReceipt?->received_qty ?? 0);
+        $upliftPerUnit = $receivedQty > 0.0 ? round($landedTotal / $receivedQty, 4) : 0.0;
+
+        $onHandByAccountAndUnit = [];
+        $onHandTotal = 0.0;
+
+        foreach ($this->lotsStillHoldingOrder($order) as $lot) {
+            $quantity = (float) $lot->quantity;
+            $uplift = round($quantity * $upliftPerUnit, 4);
+
+            if ($uplift <= 0.0) {
+                continue;
+            }
+
+            $lot->unit_cost = round((float) $lot->unit_cost + $upliftPerUnit, 4);
+            $lot->save();
+
+            $unitId = (string) $lot->warehouse->operating_unit_id;
+
+            InventoryMovement::create([
+                'operating_unit_id' => $unitId,
+                'stock_lot_id' => $lot->id,
+                'to_warehouse_id' => $lot->warehouse_id,
+                'sku' => $lot->inventoryItem?->code,
+                'movement_type' => 'revaluation',
+                'quantity_delta' => 0,
+                'unit_cost' => $lot->unit_cost,
+                'reason' => 'landed_cost',
+                'reference_document_type' => 'PurchaseOrder',
+                'reference_id' => $order->id,
+            ]);
+
+            $account = InventoryAccounts::forItem($lot->inventoryItem);
+            $key = $account.'|'.$unitId;
+            $onHandByAccountAndUnit[$key] = round(($onHandByAccountAndUnit[$key] ?? 0.0) + $uplift, 4);
+            $onHandTotal = round($onHandTotal + $uplift, 4);
+        }
+
+        // What is no longer on hand — and any rounding — is already cost.
+        $usedShare = round($landedTotal - $onHandTotal, 4);
+
+        $lines = [];
+        foreach ($onHandByAccountAndUnit as $key => $amount) {
+            [$account, $unitId] = explode('|', $key, 2);
+            $lines[] = [
+                'account_code' => $account,
+                'debit' => $amount,
+                'operating_unit_id' => $unitId,
+                'memo' => "landed cost {$upliftPerUnit}/unit on stock still held",
+            ];
+        }
+
+        if ($usedShare > 0.0) {
+            $lines[] = [
+                'account_code' => SalesAccounts::COGS,
+                'debit' => $usedShare,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => 'landed cost share of units already used or sold',
+            ];
+        } elseif ($usedShare < 0.0) {
+            // Rounding the other way: trim the largest stock line.
+            $debits = array_column($lines, 'debit');
+            $largest = $debits === [] ? null : array_search(max($debits), $debits, true);
+            if ($largest !== null && $largest !== false) {
+                $lines[$largest]['debit'] = round($lines[$largest]['debit'] + $usedShare, 4);
+            }
+        }
+
+        $this->accountingService->postJournal(
+            "Import order from {$order->supplier?->name} completed — landed costs",
+            array_merge($lines, $clearingLines),
+            'PurchaseOrder',
+            $order->id,
+            $order->operatingUnit?->company_id,
+        );
+    }
+
+    /**
+     * Lots that still hold this order's goods: the lots its receipt created,
+     * and every lot split from them for the same item (transfers, restocks,
+     * reservations), that still carry a quantity.
+     *
+     * @return Collection<int, StockLot>
+     */
+    private function lotsStillHoldingOrder(PurchaseOrder $order): Collection
+    {
+        $frontier = InventoryMovement::query()
+            ->withoutGlobalScopes()
+            ->where('movement_type', 'intake')
+            ->where('reason', 'import_receipt')
+            ->where('reference_document_type', 'PurchaseOrder')
+            ->where('reference_id', $order->id)
+            ->pluck('stock_lot_id')
+            ->all();
+
+        $all = collect();
+        $seen = [];
+
+        while ($frontier !== []) {
+            // withoutGlobalScopes also drops the soft-delete scope: a deleted lot holds nothing.
+            $lots = StockLot::withoutGlobalScopes()->with(['warehouse' => fn ($q) => $q->withoutGlobalScopes(), 'inventoryItem'])
+                ->whereNull('deleted_at')
+                ->whereIn('id', $frontier)
+                ->lockForUpdate()
+                ->get();
+
+            $frontier = [];
+            foreach ($lots as $lot) {
+                if (isset($seen[$lot->id])) {
+                    continue;
+                }
+                $seen[$lot->id] = true;
+                $all->push($lot);
+            }
+
+            $itemIds = $lots->pluck('inventory_item_id')->unique()->all();
+            $frontier = StockLot::withoutGlobalScopes()
+                ->whereNull('deleted_at')
+                ->whereIn('source_stock_lot_id', $lots->pluck('id')->all())
+                ->whereIn('inventory_item_id', $itemIds)
+                ->pluck('id')
+                ->reject(fn ($id) => isset($seen[$id]))
+                ->values()
+                ->all();
+        }
+
+        return $all
+            ->filter(fn (StockLot $lot) => (float) $lot->quantity > 0 && in_array($lot->status, ['available', 'reserved'], true))
+            ->values();
     }
 
     /**

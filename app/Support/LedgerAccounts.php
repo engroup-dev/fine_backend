@@ -30,6 +30,13 @@ final class LedgerAccounts
     /** Equity counterpart of treasury opening balances. */
     public const OPENING_BALANCES = '34';
 
+    /**
+     * Workshop labour charged into finished furniture (DR 1134 / CR 58).
+     * Payroll debits 57 for all wages; 58 runs a credit balance against it,
+     * so wages that became product cost are not also counted as expense.
+     */
+    public const APPLIED_LABOR = '58';
+
     /** Bank reconciliation adjustments: charges and commissions on the statement. */
     public const BANK_CHARGES = '610';
 

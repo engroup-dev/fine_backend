@@ -20,6 +20,8 @@ final class InternalRestockRequest extends Model
         'request_number',
         'requesting_unit_id',
         'source_unit_id',
+        'source_warehouse_id',
+        'destination_warehouse_id',
         'status',
         'decided_by_user_id',
         'decided_at',
@@ -45,6 +47,16 @@ final class InternalRestockRequest extends Model
     public function sourceUnit(): BelongsTo
     {
         return $this->belongsTo(OperatingUnit::class, 'source_unit_id');
+    }
+
+    public function sourceWarehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class, 'source_warehouse_id')->withoutGlobalScopes();
+    }
+
+    public function destinationWarehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class, 'destination_warehouse_id')->withoutGlobalScopes();
     }
 
     public function decidedBy(): BelongsTo

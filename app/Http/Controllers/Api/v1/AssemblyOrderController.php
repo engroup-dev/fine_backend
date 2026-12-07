@@ -8,7 +8,9 @@ use App\Http\Controllers\Controller;
 use App\Models\AssemblyOrder;
 use App\Models\Warehouse;
 use App\Rules\ExistsInCurrentUnit;
+use App\Services\AssemblyLaborService;
 use App\Services\AssemblyOrderService;
+use App\Support\CompanyClock;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -88,6 +90,30 @@ final class AssemblyOrderController extends Controller
         $validated = $request->validate(['record_version' => ['sometimes', 'integer']]);
 
         $order = $this->orders->complete(AssemblyOrder::findOrFail($id), $request->user(), $validated['record_version'] ?? null);
+
+        return response()->json($this->orders->present($order->fresh()));
+    }
+
+    public function storeLaborLog(Request $request, string $id, AssemblyLaborService $labor): JsonResponse
+    {
+        $validated = $request->validate([
+            'employee_id' => ['nullable', 'uuid', Rule::exists('employees', 'id')],
+            'role' => ['nullable', 'string', 'max:100', 'required_without:employee_id'],
+            'work_date' => ['required', 'date', 'before_or_equal:'.CompanyClock::today()],
+            'hours' => ['required', 'numeric', 'gt:0', 'max:24'],
+            'notes' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $order = AssemblyOrder::findOrFail($id);
+        $labor->log($order, $validated, $request->user());
+
+        return response()->json($this->orders->present($order->fresh()), 201);
+    }
+
+    public function destroyLaborLog(string $id, string $logId, AssemblyLaborService $labor): JsonResponse
+    {
+        $order = AssemblyOrder::findOrFail($id);
+        $labor->remove($order, $logId);
 
         return response()->json($this->orders->present($order->fresh()));
     }
