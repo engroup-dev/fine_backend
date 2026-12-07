@@ -34,8 +34,8 @@ class BlueprintSeeder extends Seeder
                     'production_batch' => ['planned', 'configured', 'running', 'consumed', 'curing', 'ready_for_grading', 'graded', 'closed'],
                 ],
                 'default_role_template' => [
-                    'foam-manager' => ['create-foam', 'view-foam', 'edit-foam', 'grade-foam', 'view-inventory'],
-                    'foam-operator' => ['view-foam', 'edit-foam', 'view-inventory'],
+                    'foam-manager' => ['create-foam', 'view-foam', 'edit-foam', 'grade-foam', 'view-inventory', 'view-manufacturing-invoices', 'create-manufacturing-invoices', 'edit-manufacturing-invoices'],
+                    'foam-operator' => ['view-foam', 'edit-foam', 'view-inventory', 'view-manufacturing-invoices', 'edit-manufacturing-invoices'],
                 ],
                 'default_inventory_config' => [
                     'warehouse_name' => 'ساحة قوالب الإسفنج',
@@ -47,8 +47,8 @@ class BlueprintSeeder extends Seeder
                     'cutter_work_order' => ['requested', 'confirmed', 'in_production', 'awaiting_byproduct_weigh_in', 'quality_check', 'completed', 'invoiced'],
                 ],
                 'default_role_template' => [
-                    'cutter-manager' => ['create-cutting', 'view-cutting', 'edit-cutting', 'view-inventory'],
-                    'cutter-operator' => ['view-cutting', 'edit-cutting', 'view-inventory'],
+                    'cutter-manager' => ['create-cutting', 'view-cutting', 'edit-cutting', 'view-inventory', 'view-manufacturing-invoices', 'create-manufacturing-invoices', 'edit-manufacturing-invoices'],
+                    'cutter-operator' => ['view-cutting', 'edit-cutting', 'view-inventory', 'view-manufacturing-invoices', 'edit-manufacturing-invoices'],
                 ],
                 'default_inventory_config' => [
                     'warehouse_name' => 'مستودع مواد القص',
@@ -60,8 +60,8 @@ class BlueprintSeeder extends Seeder
                     'production_order' => ['requested', 'bom_confirmed', 'in_production', 'quality_check', 'ready_for_collection', 'completed'],
                 ],
                 'default_role_template' => [
-                    'furniture-manager' => ['create-furniture', 'view-furniture', 'edit-furniture', 'view-inventory'],
-                    'assembler' => ['view-furniture', 'edit-furniture', 'view-inventory'],
+                    'furniture-manager' => ['create-furniture', 'view-furniture', 'edit-furniture', 'view-inventory', 'view-manufacturing-invoices', 'create-manufacturing-invoices', 'edit-manufacturing-invoices'],
+                    'assembler' => ['view-furniture', 'edit-furniture', 'view-inventory', 'view-manufacturing-invoices', 'edit-manufacturing-invoices'],
                 ],
                 'default_inventory_config' => [
                     'warehouse_name' => 'مستودع تجميع الأثاث',

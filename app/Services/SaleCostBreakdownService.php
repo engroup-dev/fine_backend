@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Models\AssemblyOrder;
 use App\Models\AssemblyOrderLaborLog;
+use App\Models\AssemblyOrderOutput;
 use App\Models\InventoryItem;
 use App\Models\InventoryMovement;
 use App\Models\SalesOrder;
@@ -75,7 +76,7 @@ final class SaleCostBreakdownService
 
                 $assembly = $lot !== null ? $this->assemblyBehind($lot) : null;
                 $perUnit = $assembly !== null
-                    ? $this->assemblyComponentsPerUnit($assembly)
+                    ? $this->assemblyComponentsPerUnit($assembly, $lot->inventory_item_id)
                     : [['label' => $this->materialLabel($lot?->inventoryItem), 'kind' => 'material', 'per_unit' => $unitCost]];
 
                 if ($assembly !== null) {
@@ -153,29 +154,38 @@ final class SaleCostBreakdownService
     }
 
     /**
-     * One finished unit of the order: its components by item category, then
-     * its labour by role.
+     * One unit of one of the order's products: its share of the components (at
+     * the price the invoice carried) by item category, then of the labour by
+     * role.
      *
      * @return list<array{label: string, kind: string, per_unit: float}>
      */
-    private function assemblyComponentsPerUnit(AssemblyOrder $assembly): array
+    private function assemblyComponentsPerUnit(AssemblyOrder $assembly, string $itemId): array
     {
         static $cache = [];
 
-        if (isset($cache[$assembly->id])) {
-            return $cache[$assembly->id];
+        $cacheKey = $assembly->id.'|'.$itemId;
+
+        if (isset($cache[$cacheKey])) {
+            return $cache[$cacheKey];
         }
 
-        $units = max((float) $assembly->quantity, 0.0001);
+        $output = AssemblyOrderOutput::query()
+            ->where('assembly_order_id', $assembly->id)
+            ->where('inventory_item_id', $itemId)
+            ->first();
+        $total = (float) $assembly->total_cost;
+        $share = $output !== null && $total > 0 ? (float) $output->total_cost / $total : 1.0;
+        $units = max((float) ($output?->quantity ?? $assembly->quantity), 0.0001);
         $parts = [];
 
         $lines = $assembly->lines()->with('inventoryItem.category')->get();
         /** @var Collection<string, float> $materials */
         $materials = $lines->groupBy(fn ($line) => $this->materialLabel($line->inventoryItem))
-            ->map(fn (Collection $group) => $group->sum(fn ($line) => (float) $line->quantity * (float) ($line->unit_cost ?? 0)));
+            ->map(fn (Collection $group) => $group->sum(fn ($line) => (float) $line->quantity * (float) ($line->unit_price ?? $line->unit_cost ?? 0)));
 
         foreach ($materials as $label => $total) {
-            $parts[] = ['label' => (string) $label, 'kind' => 'material', 'per_unit' => round($total / $units, 4)];
+            $parts[] = ['label' => (string) $label, 'kind' => 'material', 'per_unit' => round($total * $share / $units, 4)];
         }
 
         $labor = AssemblyOrderLaborLog::query()
@@ -185,10 +195,10 @@ final class SaleCostBreakdownService
             ->map(fn (Collection $group) => (float) $group->sum('amount'));
 
         foreach ($labor as $role => $total) {
-            $parts[] = ['label' => "أجور — {$role}", 'kind' => 'labor', 'per_unit' => round($total / $units, 4)];
+            $parts[] = ['label' => "أجور — {$role}", 'kind' => 'labor', 'per_unit' => round($total * $share / $units, 4)];
         }
 
-        return $cache[$assembly->id] = $parts;
+        return $cache[$cacheKey] = $parts;
     }
 
     private function materialLabel(?InventoryItem $item): string

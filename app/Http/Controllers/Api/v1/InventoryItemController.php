@@ -255,6 +255,7 @@ class InventoryItemController extends Controller
                 'warehouse_transfer_lines' => 'inventory_item_id',
                 'internal_restock_request_lines' => 'inventory_item_id',
                 'assembly_orders' => 'finished_item_id',
+                'assembly_order_outputs' => 'inventory_item_id',
                 'assembly_order_lines' => 'inventory_item_id',
             ], $item->id);
 

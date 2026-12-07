@@ -399,18 +399,18 @@ Route::prefix('v1')->group(function () {
                 Route::post('/cutter-work-order-lines/{lineId}/select-block', [CutterWorkOrderController::class, 'selectBlock']);
             });
 
-            // Furniture assembly orders (W4-07, decision #12): reads with view-furniture,
-            // opening an order with create-furniture, completing or cancelling with edit-furniture.
-            Route::middleware(['require.role:owner,furniture-manager,assembler', 'require.module:view-furniture'])->group(function () {
+            // Manufacturing invoices (assembly orders, W4-07): any manufacturing unit,
+            // with their own view / create / edit permissions.
+            Route::middleware(['require.role:owner,furniture-manager,assembler,manager,unit_manager,foam-manager,foam-operator,cutter-manager,cutter-operator', 'require.module:view-manufacturing-invoices'])->group(function () {
                 Route::get('/assembly-orders', [AssemblyOrderController::class, 'index']);
                 Route::get('/assembly-orders/{id}', [AssemblyOrderController::class, 'show'])->whereUuid('id');
             });
 
-            Route::middleware(['require.role:owner,furniture-manager,assembler', 'require.module:view-furniture,create-furniture'])->group(function () {
+            Route::middleware(['require.role:owner,furniture-manager,assembler,manager,unit_manager,foam-manager,foam-operator,cutter-manager,cutter-operator', 'require.module:view-manufacturing-invoices,create-manufacturing-invoices'])->group(function () {
                 Route::post('/assembly-orders', [AssemblyOrderController::class, 'store']);
             });
 
-            Route::middleware(['require.role:owner,furniture-manager,assembler', 'require.module:view-furniture,edit-furniture'])->group(function () {
+            Route::middleware(['require.role:owner,furniture-manager,assembler,manager,unit_manager,foam-manager,foam-operator,cutter-manager,cutter-operator', 'require.module:view-manufacturing-invoices,edit-manufacturing-invoices'])->group(function () {
                 Route::post('/assembly-orders/{id}/complete', [AssemblyOrderController::class, 'complete'])->whereUuid('id');
                 Route::post('/assembly-orders/{id}/cancel', [AssemblyOrderController::class, 'cancel'])->whereUuid('id');
                 // FUR-06: workshop hours on a draft order, costed at the role's rate.

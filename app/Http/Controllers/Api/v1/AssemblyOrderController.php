@@ -16,8 +16,9 @@ use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
 /**
- * Furniture assembly orders (W4-07, decision #12): list, open (from a bundle
- * template or by hand), show with its cost breakdown, complete or cancel.
+ * Assembly orders (W4-07, decision #12), shown as manufacturing invoices: list,
+ * open (from a bundle template or by hand), show with its cost breakdown,
+ * complete or cancel.
  */
 final class AssemblyOrderController extends Controller
 {
@@ -30,6 +31,7 @@ final class AssemblyOrderController extends Controller
             'outputWarehouse:id,name',
             'bundle:id,name',
             'finishedStockLot:id,lot_number',
+            'outputs.inventoryItem:id,name,code,unit_of_measure',
             'createdBy:id,name',
             'completedBy:id,name',
         ])->withCount('lines')->latest();
@@ -39,7 +41,7 @@ final class AssemblyOrderController extends Controller
         }
 
         if (filled($request->query('finished_item_id'))) {
-            $query->where('finished_item_id', $request->query('finished_item_id'));
+            $query->whereHas('outputs', fn ($outputs) => $outputs->where('inventory_item_id', $request->query('finished_item_id')));
         }
 
         if (filled($request->query('from'))) {
@@ -60,15 +62,27 @@ final class AssemblyOrderController extends Controller
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'finished_item_id' => ['required', 'uuid', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
-            'quantity' => ['required', 'numeric', 'gt:0'],
-            'output_warehouse_id' => ['required', 'uuid', new ExistsInCurrentUnit(Warehouse::class, 'warehouse')],
+            // A single product, as older clients send it, or `outputs`.
+            'finished_item_id' => ['required_without:outputs', 'uuid', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
+            'quantity' => ['required_without:outputs', 'numeric', 'gt:0'],
+            'output_warehouse_id' => ['required_without:outputs', 'uuid', new ExistsInCurrentUnit(Warehouse::class, 'warehouse')],
+            'outputs' => ['sometimes', 'array', 'min:1'],
+            'outputs.*.inventory_item_id' => ['required', 'uuid', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
+            'outputs.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'outputs.*.warehouse_id' => ['required', 'uuid', new ExistsInCurrentUnit(Warehouse::class, 'warehouse')],
+            'outputs.*.cost_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'outputs.*.length_m' => ['nullable', 'numeric', 'gt:0', 'required_with:outputs.*.width_m,outputs.*.height_m'],
+            'outputs.*.width_m' => ['nullable', 'numeric', 'gt:0', 'required_with:outputs.*.length_m,outputs.*.height_m'],
+            'outputs.*.height_m' => ['nullable', 'numeric', 'gt:0', 'required_with:outputs.*.length_m,outputs.*.width_m'],
             'bundle_id' => ['nullable', 'uuid', Rule::exists('bundles', 'id')->whereNull('deleted_at')],
             'notes' => ['nullable', 'string', 'max:2000'],
             'lines' => ['required_without:bundle_id', 'array'],
             'lines.*.inventory_item_id' => ['required', 'uuid', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
             'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
             'lines.*.stock_lot_id' => ['nullable', 'uuid'],
+            'lines.*.warehouse_id' => ['nullable', 'uuid', new ExistsInCurrentUnit(Warehouse::class, 'warehouse')],
+            'lines.*.unit_price' => ['nullable', 'numeric', 'min:0'],
+            'lines.*.uom' => ['nullable', 'string', 'max:50'],
             // A size is all three dimensions or none: a partial size would be dropped and draw any piece.
             'lines.*.length_m' => ['nullable', 'numeric', 'gt:0', 'required_with:lines.*.width_m,lines.*.height_m'],
             'lines.*.width_m' => ['nullable', 'numeric', 'gt:0', 'required_with:lines.*.length_m,lines.*.height_m'],

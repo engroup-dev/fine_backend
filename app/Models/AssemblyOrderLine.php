@@ -31,6 +31,10 @@ final class AssemblyOrderLine extends Model
         'height_m',
         'unit_cost',
         'position',
+        'warehouse_id',
+        'unit_price',
+        'uom',
+        'uom_quantity',
     ];
 
     protected $casts = [
@@ -40,6 +44,8 @@ final class AssemblyOrderLine extends Model
         'height_m' => 'decimal:3',
         'unit_cost' => 'decimal:4',
         'position' => 'integer',
+        'unit_price' => 'decimal:4',
+        'uom_quantity' => 'decimal:4',
     ];
 
     /**
@@ -55,6 +61,11 @@ final class AssemblyOrderLine extends Model
     public function assemblyOrder(): BelongsTo
     {
         return $this->belongsTo(AssemblyOrder::class);
+    }
+
+    public function warehouse(): BelongsTo
+    {
+        return $this->belongsTo(Warehouse::class)->withoutGlobalScopes();
     }
 
     public function inventoryItem(): BelongsTo

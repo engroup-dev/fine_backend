@@ -15,8 +15,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
- * W4-07 (decision #12): a furniture assembly order (ASM-). Written only by
- * AssemblyOrderService.
+ * W4-07 (decision #12): an assembly order (ASM-), shown to users as a
+ * manufacturing invoice. Written only by AssemblyOrderService.
  */
 final class AssemblyOrder extends Model
 {
@@ -33,6 +33,8 @@ final class AssemblyOrder extends Model
         'notes',
         'total_cost',
         'labor_cost',
+        'materials_actual_cost',
+        'variance_amount',
         'finished_stock_lot_id',
         'journal_entry_id',
         'created_by_user_id',
@@ -47,6 +49,8 @@ final class AssemblyOrder extends Model
         'quantity' => 'decimal:4',
         'total_cost' => 'decimal:4',
         'labor_cost' => 'decimal:4',
+        'materials_actual_cost' => 'decimal:4',
+        'variance_amount' => 'decimal:4',
         'completed_at' => 'datetime',
         'cancelled_at' => 'datetime',
         'record_version' => 'integer',
@@ -60,6 +64,11 @@ final class AssemblyOrder extends Model
     public function lines(): HasMany
     {
         return $this->hasMany(AssemblyOrderLine::class)->orderBy('position')->orderBy('created_at');
+    }
+
+    public function outputs(): HasMany
+    {
+        return $this->hasMany(AssemblyOrderOutput::class)->orderBy('position');
     }
 
     public function finishedItem(): BelongsTo
