@@ -262,10 +262,12 @@ test('lots of an open foam batch are never drawn', function () {
     ($this->complete)($order)->assertStatus(422)->assertJsonPath('code', 'INSUFFICIENT_STOCK');
 });
 
-test('only furniture finished goods can be assembled, and not from themselves', function () {
-    ($this->create)(['finished_item_id' => $this->fabric->id, 'lines' => [['inventory_item_id' => $this->frame->id, 'quantity' => 1]]])
+test('foam blocks cannot be produced, and no product is made from itself', function () {
+    $block = InventoryItem::create(['name' => 'Block', 'code' => 'BLK-1', 'item_type' => 'foam_block', 'unit_of_measure' => 'piece']);
+
+    ($this->create)(['finished_item_id' => $block->id, 'lines' => [['inventory_item_id' => $this->frame->id, 'quantity' => 1]]])
         ->assertStatus(422)
-        ->assertJsonPath('code', 'ASSEMBLY_NOT_FINISHED_GOOD');
+        ->assertJsonPath('code', 'ASSEMBLY_OUTPUT_NOT_ALLOWED');
 
     ($this->create)(['lines' => [['inventory_item_id' => $this->sofa->id, 'quantity' => 1]]])
         ->assertStatus(422)
@@ -583,9 +585,9 @@ test('completion refuses a product that was retyped or deleted since the draft',
     $lines = ['lines' => [['inventory_item_id' => $this->fabric->id, 'quantity' => 1]]];
 
     $retyped = ($this->create)($lines)->assertCreated()->json();
-    $this->sofa->update(['item_type' => 'raw_material']);
+    $this->sofa->update(['item_type' => 'foam_block']);
 
-    ($this->complete)($retyped)->assertStatus(422)->assertJsonPath('code', 'ASSEMBLY_NOT_FINISHED_GOOD');
+    ($this->complete)($retyped)->assertStatus(422)->assertJsonPath('code', 'ASSEMBLY_OUTPUT_NOT_ALLOWED');
 
     $this->sofa->update(['item_type' => 'furniture_finished_good']);
     $deleted = ($this->create)($lines)->assertCreated()->json();

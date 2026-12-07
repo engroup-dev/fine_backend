@@ -37,6 +37,9 @@ final class LedgerAccounts
      */
     public const APPLIED_LABOR = '58';
 
+    /** Inventory and manufacturing variances: entered material prices against actual lot cost. */
+    public const INVENTORY_VARIANCE = '52';
+
     /** Bank reconciliation adjustments: charges and commissions on the statement. */
     public const BANK_CHARGES = '610';
 

@@ -12,6 +12,7 @@ use App\Models\Warehouse;
 use App\Rules\ExistsInCurrentUnit;
 use App\Support\CodedValidation;
 use App\Support\CurrentUnitContext;
+use App\Support\ReferenceGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -271,6 +272,21 @@ class WarehouseController extends Controller
             return response()->json([
                 'message' => 'Cannot delete a warehouse that still holds stock lots.',
                 'code' => 'WAREHOUSE_NOT_EMPTY',
+            ], 422);
+        }
+
+        // A manufacturing invoice names its source and product warehouses.
+        $namedOn = ReferenceGuard::firstReference([
+            'assembly_orders' => 'output_warehouse_id',
+            'assembly_order_lines' => 'warehouse_id',
+            'assembly_order_outputs' => 'warehouse_id',
+        ], $warehouse->id);
+
+        if ($namedOn !== null) {
+            return response()->json([
+                'message' => 'Cannot delete a warehouse named on a manufacturing invoice.',
+                'code' => 'WAREHOUSE_IN_USE',
+                'referenced_by' => $namedOn,
             ], 422);
         }
 

@@ -6,6 +6,7 @@ use App\Models\Account;
 use App\Models\AdvanceInstallment;
 use App\Models\AssemblyOrder;
 use App\Models\AssemblyOrderLine;
+use App\Models\AssemblyOrderOutput;
 use App\Models\Backup;
 use App\Models\BankReconciliation;
 use App\Models\Bundle;
@@ -182,6 +183,7 @@ class AppServiceProvider extends ServiceProvider
         CutterWorkOrder::observe(AuditObserver::class);
         AssemblyOrder::observe(AuditObserver::class);
         AssemblyOrderLine::observe(AuditObserver::class);
+        AssemblyOrderOutput::observe(AuditObserver::class);
 
         // Lines and requests under documents already audited above.
         InternalRestockRequest::observe(AuditObserver::class);
