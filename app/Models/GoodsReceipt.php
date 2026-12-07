@@ -18,10 +18,12 @@ final class GoodsReceipt extends Model
         'warehouse_id',
         'received_qty',
         'condition_notes',
+        'stocked_at_receipt',
     ];
 
     protected $casts = [
         'received_qty' => 'decimal:4',
+        'stocked_at_receipt' => 'boolean',
     ];
 
     public function purchaseOrder(): BelongsTo

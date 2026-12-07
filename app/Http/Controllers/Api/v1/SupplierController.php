@@ -11,12 +11,16 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\v1\StoreSupplierRequest;
 use App\Http\Resources\v1\SupplierResource;
 use App\Models\Entity;
+use App\Models\JournalEntry;
+use App\Models\Scopes\OperatingUnitScope;
 use App\Models\Supplier;
 use App\Rules\LeafAccount;
 use App\Services\CoaLinkService;
 use App\Services\EntityService;
+use App\Services\SupplierOpeningBalanceService;
 use App\Services\SupplierService;
 use App\Support\CodedValidation;
+use App\Support\CompanyClock;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -45,7 +49,15 @@ final class SupplierController extends Controller
      */
     public function index(Request $request): AnonymousResourceCollection
     {
-        $query = Supplier::with(['operatingUnit', 'account', 'entity']);
+        $query = Supplier::with(['operatingUnit', 'account', 'entity'])
+            ->select('suppliers.*')
+            ->selectSub(
+                JournalEntry::query()
+                    ->selectRaw('count(*) > 0')
+                    ->where('source_document_type', SupplierOpeningBalanceService::SOURCE_TYPE)
+                    ->whereColumn('source_document_id', 'suppliers.id'),
+                'opening_balance_posted',
+            );
 
         if ($request->has('operating_unit_id')) {
             $query->where('operating_unit_id', $request->query('operating_unit_id'));
@@ -277,6 +289,44 @@ final class SupplierController extends Controller
             'moved' => $result['moved'],
             'merged_supplier_id' => $id,
         ]);
+    }
+
+    /**
+     * What the company owed the supplier (positive) or had advanced to it
+     * (negative) before it started using the system. Posts once; only someone
+     * accountable for the whole ledger may post it, as with manual entries.
+     */
+    public function openingBalance(Request $request, string $id, SupplierOpeningBalanceService $openingBalances): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user->hasRole('owner') && ! $user->hasRole('accounting-manager')) {
+            return response()->json([
+                'message' => 'الرصيد الافتتاحي للمورد يرحّله المالك أو مدير الحسابات فقط.',
+                'code' => 'OPENING_BALANCE_FORBIDDEN',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'amount' => ['required', 'numeric', 'not_in:0'],
+            'entry_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
+        ]);
+
+        // Owner and accounting manager are company-wide: the navbar's pinned
+        // unit must not hide another unit's supplier from them.
+        $supplier = Supplier::withoutGlobalScope(OperatingUnitScope::class)->findOrFail($id);
+
+        $entry = DB::transaction(fn () => $openingBalances->post(
+            Supplier::withoutGlobalScope(OperatingUnitScope::class)->lockForUpdate()->findOrFail($supplier->id),
+            (float) $validated['amount'],
+            $validated['entry_date'] ?? null,
+            $user,
+        ));
+
+        return response()->json([
+            'data' => (new SupplierResource($supplier->fresh(['account'])))->resolve($request),
+            'journal_entry_id' => $entry->id,
+        ], 201);
     }
 
     /**

@@ -32,6 +32,7 @@ final class AssemblyOrder extends Model
         'bundle_id',
         'notes',
         'total_cost',
+        'labor_cost',
         'finished_stock_lot_id',
         'journal_entry_id',
         'created_by_user_id',
@@ -45,10 +46,16 @@ final class AssemblyOrder extends Model
         'status' => AssemblyOrderStatus::class,
         'quantity' => 'decimal:4',
         'total_cost' => 'decimal:4',
+        'labor_cost' => 'decimal:4',
         'completed_at' => 'datetime',
         'cancelled_at' => 'datetime',
         'record_version' => 'integer',
     ];
+
+    public function laborLogs(): HasMany
+    {
+        return $this->hasMany(AssemblyOrderLaborLog::class)->orderBy('work_date')->orderBy('created_at');
+    }
 
     public function lines(): HasMany
     {

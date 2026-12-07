@@ -206,6 +206,11 @@ final class StockMovementCardService
             return 'scrap';
         }
 
+        // A landed-cost revaluation changes value, not quantity.
+        if ($type === 'revaluation') {
+            return 'adjustment';
+        }
+
         if ($type === 'intake' || $type === 'receipt' || $refType === 'PurchaseOrder') {
             return 'purchase receipt';
         }

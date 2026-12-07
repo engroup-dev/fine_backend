@@ -50,7 +50,7 @@ final class WarehouseTransferController extends Controller
 
         if ($unitId === null) {
             return response()->json([
-                'message' => 'Select an operating unit before creating a warehouse transfer.',
+                'message' => 'اختر الوحدة التشغيلية من أعلى الشاشة قبل إنشاء نقل بين المخازن.',
                 'code' => 'OPERATING_UNIT_REQUIRED',
             ], 422);
         }
@@ -215,7 +215,7 @@ final class WarehouseTransferController extends Controller
         }
 
         return response()->json([
-            'message' => 'Both warehouses of a transfer must belong to its operating unit; move stock between units with an internal restock or an internal sale.',
+            'message' => 'مخزنا النقل يجب أن يتبعا الوحدة نفسها؛ لنقل البضاعة إلى وحدة أخرى (أو إلى مخزن فرعي فيها) استخدم «التزويد الداخلي».',
             'code' => 'TRANSFER_CROSS_UNIT',
             'details' => ['from_warehouse_id' => $fromWarehouseId, 'to_warehouse_id' => $toWarehouseId, 'operating_unit_id' => $unitId],
         ], 422);

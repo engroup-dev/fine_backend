@@ -249,7 +249,7 @@ test('an unconfirmed landed cost line blocks import order completion even after 
         ->assertStatus(200);
 
     expect(fn () => app(PurchaseOrderStateService::class)->completeOrder($order->fresh()))
-        ->toThrow(InvalidArgumentException::class, 'All landed cost lines must be confirmed');
+        ->toThrow(InvalidArgumentException::class, 'لا يُغلق أمر الاستيراد قبل اعتماد كل التكاليف الإضافية');
 
     ($this->asManager)()->postJson("/api/v1/purchase-orders/{$order->id}/landed-cost-lines/{$line->id}/mark-paid")
         ->assertStatus(200);

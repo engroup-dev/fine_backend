@@ -4,15 +4,24 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\ChequeStatus;
 use App\Enums\PaymentRequestStatus;
 use App\Enums\PurchaseOrderKind;
 use App\Enums\PurchaseOrderStatus;
+use App\Enums\TreasuryVoucherKind;
+use App\Enums\TreasuryVoucherStatus;
+use App\Models\Cheque;
 use App\Models\Client;
 use App\Models\EntityContact;
+use App\Models\JournalEntry;
+use App\Models\JournalLine;
 use App\Models\PayableSettlement;
 use App\Models\PurchaseOrder;
+use App\Models\Scopes\OperatingUnitScope;
 use App\Models\Supplier;
+use App\Models\TreasuryVoucher;
 use App\Support\DebtorStatementFilters;
+use App\Support\LedgerAccounts;
 use Carbon\Carbon;
 
 final class PartnerReportService
@@ -171,6 +180,27 @@ final class PartnerReportService
                 $totalPayments += (float) $settlements;
             }
 
+            // The opening balance, vouchers and cheques on the supplier's own account.
+            $openingBalance = 0.0;
+            $debts = $pos->map(fn (PurchaseOrder $po) => ['date' => Carbon::parse($po->created_at), 'amount' => (float) $po->totalCost()])->all();
+
+            foreach ($this->supplierAccountMovements($supplier) as $movement) {
+                if ($movement['date']->gt($asOfEnd)) {
+                    continue;
+                }
+
+                if ($movement['document_type'] === 'opening_balance') {
+                    $openingBalance += $movement['credit'] - $movement['debit'];
+                }
+
+                $totalPurchases += $movement['credit'];
+                $totalPayments += $movement['debit'];
+
+                if ($movement['credit'] > 0) {
+                    $debts[] = ['date' => $movement['date'], 'amount' => $movement['credit']];
+                }
+            }
+
             $totalPurchases = round($totalPurchases, 4);
             $totalPayments = round($totalPayments, 4);
             $netBalance = round($totalPurchases - $totalPayments, 4);
@@ -183,21 +213,20 @@ final class PartnerReportService
             ];
 
             $remainingPayments = $totalPayments;
-            $sortedPos = $pos->sortBy('created_at');
+            usort($debts, fn (array $a, array $b) => $a['date'] <=> $b['date']);
 
-            foreach ($sortedPos as $po) {
-                $poCost = (float) $po->totalCost();
-                if ($remainingPayments >= $poCost) {
-                    $remainingPayments -= $poCost;
+            foreach ($debts as $debt) {
+                $debtAmount = $debt['amount'];
+                if ($remainingPayments >= $debtAmount) {
+                    $remainingPayments -= $debtAmount;
 
                     continue;
                 }
 
-                $unpaid = $poCost - $remainingPayments;
+                $unpaid = $debtAmount - $remainingPayments;
                 $remainingPayments = 0.0;
 
-                $poDate = Carbon::parse($po->created_at);
-                $days = $poDate->diffInDays(Carbon::parse($asOf), false);
+                $days = $debt['date']->copy()->startOfDay()->diffInDays(Carbon::parse($asOf), false);
 
                 if ($days <= 30) {
                     $aging['current'] += $unpaid;
@@ -235,6 +264,7 @@ final class PartnerReportService
                 'operating_unit_id' => $supplier->operating_unit_id,
                 'operating_unit_name' => $supplier->operatingUnit?->name ?? '—',
                 'default_currency' => $supplier->default_currency ?? 'LYD',
+                'opening_balance' => round($openingBalance, 4),
                 'total_purchases' => $totalPurchases,
                 'total_payments' => $totalPayments,
                 'net_balance' => $netBalance,
@@ -420,6 +450,15 @@ final class PartnerReportService
             }
         }
 
+        $movements = $this->supplierAccountMovements($supplier);
+
+        foreach ($movements as $movement) {
+            if ($fromCarbon !== null && $movement['date']->lt($fromCarbon)) {
+                $openingPurchases += $movement['credit'];
+                $openingPayments += $movement['debit'];
+            }
+        }
+
         $openingBalance = round($openingPurchases - $openingPayments, 4);
 
         // Period transactions
@@ -512,6 +551,24 @@ final class PartnerReportService
             }
         }
 
+        foreach ($movements as $movement) {
+            if (($fromCarbon !== null && $movement['date']->lt($fromCarbon)) || ($toCarbon !== null && $movement['date']->gt($toCarbon))) {
+                continue;
+            }
+
+            $transactions[] = [
+                'id' => $movement['id'],
+                'date' => $movement['date']->toDateTimeString(),
+                'timestamp' => $movement['date']->timestamp,
+                'document_type' => $movement['document_type'],
+                'document_type_label' => $movement['document_type_label'],
+                'document_number' => $movement['document_number'],
+                'memo' => $movement['memo'],
+                'debit' => $movement['debit'],
+                'credit' => $movement['credit'],
+            ];
+        }
+
         // Sort chronologically
         usort($transactions, fn (array $a, array $b) => $a['timestamp'] <=> $b['timestamp']);
 
@@ -550,5 +607,96 @@ final class PartnerReportService
             'net_change' => round($totalCredit - $totalDebit, 4),
             'transactions' => $transactions,
         ];
+    }
+
+    /**
+     * Movements on the supplier's own ledger account that no purchase order
+     * explains: the opening balance, payment and receipt vouchers written to
+     * the account, and cheques issued to the supplier outside a payable
+     * settlement (settlements are already counted). A credit raises what is
+     * owed to the supplier; a debit lowers it.
+     *
+     * @return list<array{id: string, date: Carbon, document_type: string, document_type_label: string, document_number: string, memo: string, debit: float, credit: float}>
+     */
+    private function supplierAccountMovements(Supplier $supplier): array
+    {
+        $movements = [];
+        $accountCode = $supplier->account?->account_code;
+
+        $opening = JournalEntry::query()
+            ->where('source_document_type', SupplierOpeningBalanceService::SOURCE_TYPE)
+            ->where('source_document_id', $supplier->id)
+            ->with('lines.account')
+            ->first();
+
+        if ($opening !== null) {
+            $net = round((float) $opening->lines
+                ->reject(fn (JournalLine $line) => $line->account?->account_code === LedgerAccounts::OPENING_BALANCES)
+                ->sum(fn (JournalLine $line) => (float) $line->credit - (float) $line->debit), 4);
+
+            $movements[] = [
+                'id' => $opening->id,
+                'date' => Carbon::parse($opening->entry_date)->startOfDay(),
+                'document_type' => 'opening_balance',
+                'document_type_label' => 'رصيد افتتاحي',
+                'document_number' => (string) $opening->reference,
+                'memo' => (string) $opening->description,
+                'debit' => max(-$net, 0.0),
+                'credit' => max($net, 0.0),
+            ];
+        }
+
+        if ($accountCode === null) {
+            return $movements;
+        }
+
+        $vouchers = TreasuryVoucher::withoutGlobalScope(OperatingUnitScope::class)
+            ->where('counter_account_code', $accountCode)
+            ->where('status', TreasuryVoucherStatus::Posted)
+            ->get();
+
+        foreach ($vouchers as $voucher) {
+            $amount = round((float) ($voucher->amount_lyd ?? $voucher->amount), 4);
+            $isPayment = $voucher->kind === TreasuryVoucherKind::Payment;
+
+            $movements[] = [
+                'id' => $voucher->id,
+                'date' => Carbon::parse($voucher->voucher_date)->startOfDay(),
+                'document_type' => $isPayment ? 'payment_voucher' : 'receipt_voucher',
+                'document_type_label' => $isPayment ? 'سند صرف' : 'سند قبض',
+                'document_number' => (string) $voucher->voucher_number,
+                'memo' => (string) ($voucher->description ?? ''),
+                'debit' => $isPayment ? $amount : 0.0,
+                'credit' => $isPayment ? 0.0 : $amount,
+            ];
+        }
+
+        $cheques = Cheque::withoutGlobalScope(OperatingUnitScope::class)
+            ->where('direction', 'outgoing')
+            ->where(fn ($query) => $query->where('supplier_id', $supplier->id)->orWhere('counter_account_code', $accountCode))
+            ->whereNotIn('status', [ChequeStatus::Cancelled, ChequeStatus::Bounced, ChequeStatus::ReturnedToDrawer])
+            ->whereNotIn('id', PayableSettlement::query()->whereNotNull('cheque_id')->select('cheque_id'))
+            ->whereNotNull('issue_journal_entry_id')
+            ->get();
+
+        foreach ($cheques as $cheque) {
+            $amount = round((float) JournalLine::query()
+                ->where('journal_entry_id', $cheque->issue_journal_entry_id)
+                ->whereHas('account', fn ($query) => $query->where('account_code', $accountCode))
+                ->sum('debit'), 4);
+
+            $movements[] = [
+                'id' => $cheque->id,
+                'date' => Carbon::parse($cheque->issue_date)->startOfDay(),
+                'document_type' => 'cheque',
+                'document_type_label' => 'شيك صادر',
+                'document_number' => (string) ($cheque->cheque_no ?? $cheque->cheque_number_internal),
+                'memo' => (string) ($cheque->notes ?? ''),
+                'debit' => $amount,
+                'credit' => 0.0,
+            ];
+        }
+
+        return $movements;
     }
 }

@@ -153,8 +153,15 @@ class WarehouseController extends Controller
                 'inventory_items.name',
                 'inventory_items.code',
                 'inventory_items.unit_of_measure',
+                'inventory_items.wholesale_price',
+                'inventory_items.selling_price',
+                'inventory_items.cost_price',
             )
             ->selectRaw('stock_lots.inventory_item_id as inventory_item_id')
+            // User note (Dec 2026): the stock report shows the item's list prices beside its actual average cost.
+            ->selectRaw('inventory_items.wholesale_price as wholesale_price')
+            ->selectRaw('inventory_items.selling_price as selling_price')
+            ->selectRaw('inventory_items.cost_price as standard_cost')
             ->selectRaw('inventory_items.name as item_name')
             ->selectRaw('inventory_items.code as item_code')
             ->selectRaw('inventory_items.unit_of_measure as uom')
@@ -176,6 +183,9 @@ class WarehouseController extends Controller
                     'avg_unit_cost' => $totalQuantity > 0 ? round($totalValue / $totalQuantity, 4) : 0.0,
                     'total_value' => $totalValue,
                     'lots_count' => (int) $row->lots_count,
+                    'wholesale_price' => $row->wholesale_price === null ? null : round((float) $row->wholesale_price, 4),
+                    'selling_price' => $row->selling_price === null ? null : round((float) $row->selling_price, 4),
+                    'standard_cost' => $row->standard_cost === null ? null : round((float) $row->standard_cost, 4),
                 ];
             });
 
