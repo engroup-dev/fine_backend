@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\JournalEntryType;
 use App\Exceptions\LedgerRuleException;
 use App\Models\Account;
 use App\Models\JournalLine;
@@ -165,6 +166,33 @@ final class AccountLedgerService
             ->first();
 
         return round((float) $row->debit - (float) $row->credit, 4);
+    }
+
+    /**
+     * The year's opening balance (FR-GL-007): everything before the year
+     * starts, plus opening entries dated inside it. A company that starts
+     * using the system mid-year posts its opening balances on the go-live
+     * date, not on 1 January (user note, Dec 10, 2026); those still open the
+     * year. A reversed opening entry cancels out with its reversal.
+     *
+     * @param  list<string>  $accountIds
+     */
+    public function yearOpeningBalance(array $accountIds, string $yearStart, ?string $operatingUnitId): float
+    {
+        $openingEntryIds = DB::table('journal_entries')
+            ->where('entry_type', JournalEntryType::Opening->value)
+            ->whereNull('deleted_at')
+            ->select('id');
+
+        $row = $this->base($accountIds, $operatingUnitId)
+            ->where('journal_entries.entry_date', '>=', $yearStart)
+            ->where(fn (Builder $q) => $q
+                ->where('journal_entries.entry_type', JournalEntryType::Opening->value)
+                ->orWhereIn('journal_entries.reversal_of_id', $openingEntryIds))
+            ->selectRaw('COALESCE(SUM(journal_lines.debit), 0) as debit, COALESCE(SUM(journal_lines.credit), 0) as credit')
+            ->first();
+
+        return round($this->balanceBefore($accountIds, $yearStart, $operatingUnitId) + (float) $row->debit - (float) $row->credit, 4);
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\JournalEntryType;
 use App\Exceptions\InsufficientComponentStockException;
 use App\Exceptions\LedgerRuleException;
 use App\Models\InventoryItem;
@@ -13,6 +14,7 @@ use App\Models\PurchaseOrder;
 use App\Models\StockLot;
 use App\Models\Warehouse;
 use App\Support\InventoryAccounts;
+use App\Support\LedgerAccounts;
 use App\Support\TreasuryAccounts;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -34,7 +36,8 @@ class StockLotService
      * and the value reaches the ledger (ACC-02) according to where it came
      * from. "inventory" is the item type's account (INV-11, InventoryAccounts):
      *
-     *   opening_balance  DR inventory / CR 3100 Retained Earnings
+     *   opening_balance  DR inventory / CR 34 أرصدة افتتاحية (an opening entry,
+     *                    like supplier and treasury openings)
      *   purchase_cash    DR inventory / CR 1200 Cash and Bank
      *   purchase_credit  DR inventory / CR 2100 Accounts Payable
      *   import_receipt   no journal — PurchaseOrder.Complete already posts the
@@ -136,7 +139,7 @@ class StockLotService
 
             if (! $isImportReceipt && $value > 0) {
                 $creditAccount = match ($data['source']) {
-                    'opening_balance' => '31', // Retained Earnings
+                    'opening_balance' => LedgerAccounts::OPENING_BALANCES,
                     'purchase_cash' => TreasuryAccounts::codeForId($data['cash_account_id'] ?? null),
                     'purchase_credit' => '21', // Accounts Payable
                     default => throw new InvalidArgumentException("Unknown intake source \"{$data['source']}\"."),
@@ -164,6 +167,7 @@ class StockLotService
                     'StockLot',
                     $lot->id,
                     $warehouse->operatingUnit?->company_id,
+                    entryType: $data['source'] === 'opening_balance' ? JournalEntryType::Opening : null,
                 );
             }
 

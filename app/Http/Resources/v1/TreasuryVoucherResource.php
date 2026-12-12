@@ -41,6 +41,9 @@ final class TreasuryVoucherResource extends JsonResource
             'amount_lyd' => (float) $this->amount_lyd,
             'voucher_date' => $this->voucher_date?->toDateString() ?? $this->voucher_date,
             'payee' => $this->payee,
+            'bank_reference' => $this->bank_reference,
+            // Only the single-voucher read computes it (used by the print).
+            'party_balance' => $this->whenHas('party_balance'),
             'description' => $this->description,
             'journal_entry_id' => $this->journal_entry_id,
             'cancel_journal_entry_id' => $this->cancel_journal_entry_id,
