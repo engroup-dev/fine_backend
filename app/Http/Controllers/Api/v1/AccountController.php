@@ -213,9 +213,9 @@ final class AccountController extends Controller
                 'has_children' => count($descendantIds) > 0,
                 'transaction_count' => $transactionCount,
                 'direct_transaction_count' => $directTransactionCount,
-                // FR-GL-007: balance brought into the current year, on the account's normal side.
+                // FR-GL-007: balance brought into the current year, opening entries included, on the account's normal side.
                 'fiscal_year_opening_balance' => $this->onNormalSide($account->type, app(AccountLedgerService::class)
-                    ->balanceBefore($allAccountIds, now()->startOfYear()->toDateString(), $unitId)),
+                    ->yearOpeningBalance($allAccountIds, now()->startOfYear()->toDateString(), $unitId)),
                 'current_balance' => $balance,
                 'created_at' => $account->created_at?->toISOString(),
             ],

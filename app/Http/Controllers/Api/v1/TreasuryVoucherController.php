@@ -8,6 +8,7 @@ use App\Enums\TreasuryVoucherKind;
 use App\Http\Controllers\Concerns\ListsAllRows;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\v1\TreasuryVoucherResource;
+use App\Models\CashAccount;
 use App\Models\Scopes\OperatingUnitScope;
 use App\Models\TreasuryVoucher;
 use App\Services\TreasuryVoucherService;
@@ -24,6 +25,9 @@ use Illuminate\Validation\Rule;
  */
 final class TreasuryVoucherController extends Controller
 {
+    /** The first desktop build with the bank transaction number field. */
+    private const BANK_REFERENCE_SINCE_VERSION = '1.0.60';
+
     use ListsAllRows;
 
     public function __construct(
@@ -88,6 +92,7 @@ final class TreasuryVoucherController extends Controller
             $query->where(function ($q) use ($search): void {
                 $q->where('voucher_number', 'like', "%{$search}%")
                     ->orWhere('payee', 'like', "%{$search}%")
+                    ->orWhere('bank_reference', 'like', "%{$search}%")
                     ->orWhere('description', 'like', "%{$search}%");
             });
         }
@@ -111,6 +116,8 @@ final class TreasuryVoucherController extends Controller
             'createdBy',
             'cancelledBy',
         ])->findOrFail($id);
+
+        $voucher->setAttribute('party_balance', $this->voucherService->partyBalance($voucher));
 
         return new TreasuryVoucherResource($voucher);
     }
@@ -138,6 +145,7 @@ final class TreasuryVoucherController extends Controller
             'fx_rate' => ['nullable', 'numeric', 'min:0.00000001'],
             'voucher_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
             'payee' => ['nullable', 'string', 'max:150'],
+            'bank_reference' => ['nullable', 'string', 'max:100'],
             'description' => ['required', 'string', 'max:500'],
             'operating_unit_id' => [
                 $isCompanyWide ? 'required' : 'sometimes',
@@ -157,6 +165,22 @@ final class TreasuryVoucherController extends Controller
             return response()->json([
                 'message' => 'Operating unit is required.',
                 'code' => 'OPERATING_UNIT_REQUIRED',
+            ], 422);
+        }
+
+        // User note (Dec 10, 2026): a voucher on a bank account names the bank's
+        // transaction number. Bank-reconciliation adjustments (charges, interest)
+        // post through the service directly and stay exempt. Desktop builds older
+        // than the one that shows the field cannot send it, so they are not held
+        // to it until they update.
+        $isBank = CashAccount::query()->whereKey($validated['cash_account_id'])->value('kind') === CashAccount::KIND_BANK;
+        $clientVersion = $request->header('X-Desktop-Version');
+        $clientShowsField = $clientVersion === null || version_compare($clientVersion, self::BANK_REFERENCE_SINCE_VERSION, '>=');
+        if ($isBank && $clientShowsField && trim((string) ($validated['bank_reference'] ?? '')) === '') {
+            return response()->json([
+                'message' => 'أدخل رقم العملية المصرفية — مطلوب لسندات الحسابات المصرفية.',
+                'code' => 'BANK_REFERENCE_REQUIRED',
+                'errors' => ['bank_reference' => ['أدخل رقم العملية المصرفية.']],
             ], 422);
         }
 

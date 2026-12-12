@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\InventoryEventType;
+use App\Enums\JournalEntryType;
 use App\Models\Account;
 use App\Models\Company;
 use App\Models\InventoryItem;
@@ -89,7 +90,7 @@ test('intake creates the lot, the movement and the journal in one stroke', funct
         ->and((float) $lines->firstWhere(fn ($l) => $l->account->account_code === '21')->credit)->toBe(850.0);
 });
 
-test('an opening balance lands against retained earnings and cash purchases against cash', function () {
+test('an opening balance is an opening entry against 34 and cash purchases land against cash', function () {
     $opening = ($this->intake)(['source' => 'opening_balance'])->assertStatus(201);
     ($this->intake)(['source' => 'purchase_cash', 'quantity' => 10, 'unit_cost' => 2])
         ->assertStatus(422)
@@ -100,7 +101,8 @@ test('an opening balance lands against retained earnings and cash purchases agai
     $cashEntry = JournalEntry::where('source_document_id', $cash->json('id'))->sole();
 
     expect($openingEntry->lines()->with('account')->get()
-        ->firstWhere(fn ($l) => (float) $l->credit > 0)->account->account_code)->toBe('31')
+        ->firstWhere(fn ($l) => (float) $l->credit > 0)->account->account_code)->toBe('34')
+        ->and($openingEntry->entry_type)->toBe(JournalEntryType::Opening)
         ->and($cashEntry->lines()->with('account')->get()
             ->firstWhere(fn ($l) => (float) $l->credit > 0)->account->account_code)->toBe('121101');
 

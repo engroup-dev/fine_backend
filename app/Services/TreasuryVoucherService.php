@@ -13,11 +13,13 @@ use App\Models\Client;
 use App\Models\Company;
 use App\Models\Employee;
 use App\Models\Scopes\OperatingUnitScope;
+use App\Models\Supplier;
 use App\Models\TreasuryVoucher;
 use App\Models\User;
 use App\Support\AccountTree;
 use App\Support\CompanyClock;
 use App\Support\EmployeeAdvanceAccounts;
+use App\Support\ReceivableAccounts;
 use App\Support\SalesAccounts;
 use App\Support\TreasuryAccounts;
 use Carbon\Carbon;
@@ -177,6 +179,14 @@ final class TreasuryVoucherService
                 ? trim((string) $data['payee'])
                 : null;
 
+            $bankReference = isset($data['bank_reference']) && trim((string) $data['bank_reference']) !== ''
+                ? trim((string) $data['bank_reference'])
+                : null;
+
+            if ($bankReference !== null) {
+                $description = Str::limit("{$description} — رقم العملية المصرفية: {$bankReference}", 500, '');
+            }
+
             $memo = $payee !== null
                 ? Str::limit("{$payee} - {$description}", 250)
                 : Str::limit($description, 250);
@@ -250,13 +260,75 @@ final class TreasuryVoucherService
                 'amount_lyd' => $amountLyd,
                 'voucher_date' => $voucherDate,
                 'payee' => $payee,
-                'description' => $description,
+                'bank_reference' => $bankReference,
+                'description' => trim((string) $data['description']),
                 'status' => TreasuryVoucherStatus::Posted,
                 'journal_entry_id' => $journalEntry->id,
                 'created_by_user_id' => $user->id,
                 'record_version' => 1,
             ]);
         });
+    }
+
+    /**
+     * User note (Dec 10, 2026): a voucher for a customer (or supplier) shows
+     * what they owe, read from the ledger as of the voucher date, not from a
+     * running counter. A party with its own ledger account is that account's
+     * balance, whichever way the voucher named it (as the client or as the
+     * account); a client on the shared receivables root is its tagged lines.
+     *
+     * Signed debit minus credit: positive is owed to the company (عليه),
+     * negative is owed by it (له). Null when the counter party is neither.
+     *
+     * @return array{party: string, name: string|null, balance: float, as_of: string}|null
+     */
+    public function partyBalance(TreasuryVoucher $voucher): ?array
+    {
+        $asOf = $voucher->voucher_date instanceof \DateTimeInterface
+            ? $voucher->voucher_date->format('Y-m-d')
+            : (string) $voucher->voucher_date;
+
+        $accountId = $voucher->client_id === null && $voucher->counter_account_code !== null
+            ? Account::where('account_code', $voucher->counter_account_code)->value('id')
+            : null;
+
+        $client = $voucher->client_id !== null
+            ? Client::withoutGlobalScope(OperatingUnitScope::class)->with('entity')->find($voucher->client_id)
+            : ($accountId !== null ? Client::withoutGlobalScope(OperatingUnitScope::class)->with('entity')->where('account_id', $accountId)->first() : null);
+
+        $supplier = $client === null && $accountId !== null
+            ? Supplier::withoutGlobalScope(OperatingUnitScope::class)->where('account_id', $accountId)->first()
+            : null;
+
+        if ($client === null && $supplier === null) {
+            return null;
+        }
+
+        $lines = DB::table('journal_lines')
+            ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
+            ->whereNull('journal_entries.deleted_at')
+            ->whereDate('journal_entries.entry_date', '<=', $asOf);
+
+        $ownAccountId = $client?->account_id ?? $supplier?->account_id;
+        $ownAccountIsShared = $client !== null && $ownAccountId !== null
+            && Account::whereKey($ownAccountId)->value('account_code') === ReceivableAccounts::ROOT_CODE;
+
+        if ($ownAccountId !== null && ! $ownAccountIsShared) {
+            $lines->where('journal_lines.account_id', $ownAccountId);
+        } elseif ($client !== null) {
+            $lines->where('journal_lines.client_id', $client->id);
+        } else {
+            return null;
+        }
+
+        $row = $lines->selectRaw('COALESCE(SUM(journal_lines.debit), 0) as debit, COALESCE(SUM(journal_lines.credit), 0) as credit')->first();
+
+        return [
+            'party' => $client !== null ? 'client' : 'supplier',
+            'name' => $client?->entity?->name ?? $client?->name ?? $supplier?->name,
+            'balance' => round((float) $row->debit - (float) $row->credit, 4),
+            'as_of' => $asOf,
+        ];
     }
 
     /**

@@ -18,6 +18,7 @@ use App\Services\AccountingService;
 use App\Services\TrialBalanceService;
 use App\Support\CompanyClock;
 use App\Support\CurrentUnitContext;
+use App\Support\LedgerAccounts;
 use App\Support\ReceivableAccounts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -166,7 +167,7 @@ class JournalEntryController extends Controller
                 isManual: true,
                 userId: $user->id,
                 entryDate: $validated['entry_date'] ?? null,
-                entryType: JournalEntryType::from($validated['entry_type'] ?? JournalEntryType::Manual->value),
+                entryType: $this->entryTypeFor($validated),
             );
         } catch (InvalidArgumentException $e) {
             return response()->json([
@@ -176,6 +177,25 @@ class JournalEntryController extends Controller
         }
 
         return response()->json($entry->load('createdBy'), 201);
+    }
+
+    /**
+     * User note (Dec 10, 2026): an entry against 34 (أرصدة افتتاحية) is an
+     * opening balance whatever type the form was left on. Accountants posted
+     * bank openings as «يدوي», so they never counted as openings; a plain
+     * manual entry that touches 34 is filed as «افتتاحي» instead. An explicit
+     * «تسوية» stays as chosen.
+     *
+     * @param  array{entry_type?: string, lines: array<int, array<string, mixed>>}  $validated
+     */
+    private function entryTypeFor(array $validated): JournalEntryType
+    {
+        $type = JournalEntryType::from($validated['entry_type'] ?? JournalEntryType::Manual->value);
+
+        $touchesOpeningBalances = collect($validated['lines'])
+            ->contains(fn (array $line): bool => ($line['account_code'] ?? null) === LedgerAccounts::OPENING_BALANCES);
+
+        return $type === JournalEntryType::Manual && $touchesOpeningBalances ? JournalEntryType::Opening : $type;
     }
 
     /**
