@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\v1\ClientController;
 use App\Http\Controllers\Api\v1\ClientGroupController;
 use App\Http\Controllers\Api\v1\CompanyController;
 use App\Http\Controllers\Api\v1\CreditApprovalController;
+use App\Http\Controllers\Api\v1\CreditorStatementController;
 use App\Http\Controllers\Api\v1\CutterWorkOrderController;
 use App\Http\Controllers\Api\v1\DashboardController;
 use App\Http\Controllers\Api\v1\DebtorStatementController;
@@ -236,6 +237,7 @@ Route::prefix('v1')->group(function () {
             // Debtor statements (كشف حساب المدينين)
             Route::middleware(['require.role:owner,accounting-manager,manager,unit_manager,treasury-officer', 'require.module:view-debtor-statements,settle-payables'])->group(function () {
                 Route::get('/reports/debtor-statements', [DebtorStatementController::class, 'index']);
+                Route::get('/reports/creditor-statements', [CreditorStatementController::class, 'index']);
             });
 
             // Payable settlement is guarded inside PayableSettlementController (returns SETTLEMENT_FORBIDDEN)

@@ -26,7 +26,10 @@ use Carbon\Carbon;
 
 final class PartnerReportService
 {
-    public function __construct(private readonly ReceivablesLedgerService $receivables) {}
+    public function __construct(
+        private readonly ReceivablesLedgerService $receivables,
+        private readonly PayablesLedgerService $payables,
+    ) {}
 
     /**
      * Cross-client balances and aging summary, read from the receivables ledger.
@@ -140,12 +143,56 @@ final class PartnerReportService
 
         $suppliers = $query->get();
 
+        // A supplier with its own account is read from the ledger (user note,
+        // Dec 20, 2026), so manual entries and every posting count; one without
+        // keeps the document-based figures (its payments sit on the shared 15).
+        $ledger = $this->payables->balances($suppliers->pluck('account_id')->filter()->values()->all(), $asOf, null);
+
         $rows = [];
         $totalPayables = 0.0;
         $totalAdvances = 0.0;
         $overdueTotal = 0.0;
 
         foreach ($suppliers as $supplier) {
+            if ($supplier->account_id !== null) {
+                $balance = $ledger[$supplier->account_id] ?? [
+                    'total_debit' => 0.0, 'total_credit' => 0.0, 'net_balance' => 0.0,
+                    'aging' => ['current' => 0.0, 'days_31_60' => 0.0, 'days_61_90' => 0.0, 'over_90' => 0.0],
+                    'overdue_amount' => 0.0,
+                ];
+                $netBalance = $balance['net_balance'];
+
+                if ($netBalance > 0.0001) {
+                    $position = 'credit';
+                    $totalPayables += $netBalance;
+                    $overdueTotal += $balance['overdue_amount'];
+                } elseif ($netBalance < -0.0001) {
+                    $position = 'debit';
+                    $totalAdvances += abs($netBalance);
+                } else {
+                    $position = 'settled';
+                }
+
+                $rows[] = [
+                    'id' => $supplier->id,
+                    'name' => $supplier->name,
+                    'contact' => $supplier->contact ?? '',
+                    'address' => $supplier->address ?? '',
+                    'operating_unit_id' => $supplier->operating_unit_id,
+                    'operating_unit_name' => $supplier->operatingUnit?->name ?? '—',
+                    'default_currency' => $supplier->default_currency ?? 'LYD',
+                    'opening_balance' => $this->supplierOpeningBalance($supplier),
+                    'total_purchases' => $balance['total_credit'],
+                    'total_payments' => $balance['total_debit'],
+                    'net_balance' => $netBalance,
+                    'balance_type' => $position,
+                    'aging' => $balance['aging'],
+                    'overdue_amount' => $balance['overdue_amount'],
+                ];
+
+                continue;
+            }
+
             $pos = PurchaseOrder::query()
                 ->where('supplier_id', $supplier->id)
                 ->where('status', '!=', PurchaseOrderStatus::Draft)
@@ -413,6 +460,10 @@ final class PartnerReportService
 
         $supplier = $supplierQuery->firstOrFail();
 
+        if ($supplier->account_id !== null) {
+            return $this->supplierLedgerStatement($supplier, $from, $to);
+        }
+
         $fromCarbon = $from !== null ? Carbon::parse($from)->startOfDay() : null;
         $toCarbon = $to !== null ? Carbon::parse($to)->endOfDay() : null;
 
@@ -607,6 +658,97 @@ final class PartnerReportService
             'net_change' => round($totalCredit - $totalDebit, 4),
             'transactions' => $transactions,
         ];
+    }
+
+    /**
+     * A supplier's statement read from its own ledger account (user note,
+     * Dec 20, 2026): every line on the account, manual entries included, in
+     * the shape the document-based statement returns.
+     *
+     * @return array<string, mixed>
+     */
+    private function supplierLedgerStatement(Supplier $supplier, ?string $from, ?string $to): array
+    {
+        $statement = $this->payables->accountStatement((string) $supplier->account_id, $from, $to, null);
+
+        $transactions = array_map(fn (array $line): array => [
+            'id' => $line['id'],
+            'date' => $line['date'],
+            ...$this->ledgerDocumentType($line),
+            'document_number' => (string) $line['reference'],
+            'memo' => (string) ($line['description'] ?? ''),
+            'debit' => $line['debit'],
+            'credit' => $line['credit'],
+            'running_balance' => $line['running_balance'],
+            'journal_entry_id' => $line['journal_entry_id'],
+        ], $statement['lines']);
+
+        return [
+            'party' => [
+                'id' => $supplier->id,
+                'name' => $supplier->name,
+                'contact' => $supplier->contact ?? '',
+                'address' => $supplier->address ?? '',
+                'type' => 'supplier',
+                'currency' => $supplier->default_currency ?? 'LYD',
+                'operating_unit_id' => $supplier->operating_unit_id,
+                'operating_unit_name' => $supplier->operatingUnit?->name ?? '—',
+                'account_code' => $supplier->account?->account_code,
+            ],
+            'period' => ['from' => $from, 'to' => $to],
+            'source' => 'ledger',
+            'opening_balance' => $statement['opening_balance'],
+            'closing_balance' => $statement['closing_balance'],
+            'total_debit' => $statement['total_debit'],
+            'total_credit' => $statement['total_credit'],
+            'net_change' => round($statement['total_credit'] - $statement['total_debit'], 4),
+            'transactions' => $transactions,
+        ];
+    }
+
+    /**
+     * The document type a ledger line had in the document-based statement,
+     * so screens that read `document_type` keep working.
+     *
+     * @param  array<string, mixed>  $line
+     * @return array{document_type: string, document_type_label: string}
+     */
+    private function ledgerDocumentType(array $line): array
+    {
+        $isDebit = $line['debit'] > 0;
+
+        [$type, $label] = match ($line['source_type']) {
+            SupplierOpeningBalanceService::SOURCE_TYPE => ['opening_balance', 'رصيد افتتاحي'],
+            'TreasuryVoucher' => $isDebit ? ['payment_voucher', 'سند صرف'] : ['receipt_voucher', 'سند قبض'],
+            'Cheque' => ['cheque', $isDebit ? 'شيك صادر' : 'شيك'],
+            'PurchaseOrder' => $isDebit ? ['po_payment', 'سداد أمر شراء'] : ['purchase_order', 'استلام أمر شراء'],
+            'PaymentRequest' => ['po_payment', 'حوالة / سداد مالي للمورد'],
+            'PayableSettlement' => ['payable_settlement', 'تسوية التزامات مورد'],
+            null => ['journal_entry', 'قيد يدوي'],
+            default => ['journal_entry', (string) $line['source_label']],
+        };
+
+        return ['document_type' => $type, 'document_type_label' => $label];
+    }
+
+    /**
+     * The net of the supplier's opening-balance entry (credit means owed to it).
+     */
+    private function supplierOpeningBalance(Supplier $supplier): float
+    {
+        if ($supplier->account_id === null) {
+            return 0.0;
+        }
+
+        $net = JournalLine::query()
+            ->where('account_id', $supplier->account_id)
+            ->whereHas('journalEntry', fn ($query) => $query
+                ->where('source_document_type', SupplierOpeningBalanceService::SOURCE_TYPE)
+                ->where('source_document_id', $supplier->id))
+            ->selectRaw('COALESCE(SUM(credit), 0) - COALESCE(SUM(debit), 0) as net')
+            ->value('net');
+
+        return round((float) $net, 4);
     }
 
     /**

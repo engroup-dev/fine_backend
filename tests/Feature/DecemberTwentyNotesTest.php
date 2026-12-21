@@ -10,11 +10,13 @@ use App\Models\OperatingUnit;
 use App\Models\ProductionBatch;
 use App\Models\Role;
 use App\Models\StockLot;
+use App\Models\Supplier;
 use App\Models\TreasuryVoucher;
 use App\Models\UnitBlueprint;
 use App\Models\User;
 use App\Models\UserRole;
 use App\Models\Warehouse;
+use App\Services\CoaLinkService;
 use App\Support\RolePermissions;
 use Carbon\CarbonImmutable;
 use Database\Seeders\ChartOfAccountsTestSeeder;
@@ -134,4 +136,67 @@ test('an account summary lists each sub-account with opening, period movement an
     // The leaf view goes down to every leaf instead.
     $leaves = ($this->api)()->getJson("/api/v1/accounts/{$banks->id}/summary?view=leaf&company_wide=1")->assertOk()->json('rows');
     expect(collect($leaves)->pluck('account_code')->all())->toBe(['121201', '1212051']);
+});
+
+test('the creditors statement reads each supplier account from the ledger, manual entries included', function () {
+    // Note 1: «كشف حساب الدائنين» like the debtors one. A manual entry on the
+    // supplier's account counts (the document-based statement missed it).
+    $coa = app(CoaLinkService::class);
+    $timber = Supplier::create([
+        'name' => 'مورد الأخشاب', 'operating_unit_id' => $this->unit->id, 'default_currency' => 'LYD',
+        'account_id' => $coa->provisionNextSubAccount('221', 'مورد - الأخشاب', $this->company->id),
+    ]);
+    $fabric = Supplier::create([
+        'name' => 'مورد الأقمشة', 'operating_unit_id' => $this->unit->id, 'default_currency' => 'LYD',
+        'account_id' => $coa->provisionNextSubAccount('221', 'مورد - الأقمشة', $this->company->id),
+    ]);
+    Supplier::create(['name' => 'مورد بلا حساب', 'operating_unit_id' => $this->unit->id, 'default_currency' => 'LYD']);
+    $timberCode = Account::whereKey($timber->account_id)->value('account_code');
+
+    ($this->api)()->postJson("/api/v1/suppliers/{$timber->id}/opening-balance", ['amount' => 5000, 'entry_date' => '2026-10-01'])->assertCreated();
+    $entry = fn (string $date, array $lines) => ($this->api)()->postJson('/api/v1/journal-entries', [
+        'description' => 'Manual', 'entry_date' => $date, 'lines' => $lines,
+    ])->assertCreated();
+    $entry('2026-12-05', [['account_code' => '52', 'debit' => 1200], ['account_code' => $timberCode, 'credit' => 1200]]);
+    $entry('2026-12-10', [['account_code' => $timberCode, 'debit' => 2000], ['account_code' => '121101', 'credit' => 2000]]);
+    $entry('2026-12-12', [['account_code' => '52', 'debit' => 300], ['account_code' => '21', 'credit' => 300]]);
+
+    $report = ($this->api)()->getJson('/api/v1/reports/creditor-statements?from=2026-12-01&to=2026-12-21&company_wide=1&include_other=1')
+        ->assertOk()->json();
+
+    expect($report['creditors'])->toHaveCount(1);
+    $section = $report['creditors'][0];
+    expect($section['supplier']['name'])->toBe('مورد الأخشاب')
+        ->and((float) $section['opening_balance'])->toBe(5000.0)
+        ->and((float) $section['total_credit'])->toBe(1200.0)
+        ->and((float) $section['total_debit'])->toBe(2000.0)
+        ->and((float) $section['closing_balance'])->toBe(4200.0)
+        ->and(collect($section['lines'])->pluck('running_balance')->map(fn ($v) => (float) $v)->all())->toBe([6200.0, 4200.0])
+        // FIFO: the 2,000 payment settles the October opening first.
+        ->and((float) $section['aging']['days_61_90'])->toBe(3000.0)
+        ->and((float) $section['aging']['current'])->toBe(1200.0)
+        ->and((float) $section['overdue_amount'])->toBe(3000.0)
+        ->and((float) $report['totals']['closing'])->toBe(4200.0);
+
+    // The generic creditors account is listed on its own; the supplier with no account is named.
+    expect(collect($report['other_accounts'])->pluck('account.account_code')->all())->toBe(['21'])
+        ->and((float) $report['other_accounts'][0]['closing_balance'])->toBe(300.0)
+        ->and(collect($report['unlinked_suppliers'])->pluck('name')->all())->toBe(['مورد بلا حساب']);
+
+    // A supplier filter, and the fabric supplier (no lines) stays out.
+    $one = ($this->api)()->getJson("/api/v1/reports/creditor-statements?from=2026-12-01&to=2026-12-21&company_wide=1&supplier_ids[]={$fabric->id}")
+        ->assertOk()->json();
+    expect($one['creditors'])->toBe([])->and($one['other_accounts'])->toBe([]);
+
+    // The supplier statement and balance now come from the same ledger.
+    $statement = ($this->api)()->getJson("/api/v1/reports/partner-statement?party_type=supplier&party_id={$timber->id}&from=2026-12-01&to=2026-12-21&company_wide=1")
+        ->assertOk()->json();
+    expect((float) $statement['opening_balance'])->toBe(5000.0)
+        ->and((float) $statement['closing_balance'])->toBe(4200.0)
+        ->and(collect($statement['transactions'])->pluck('document_type')->all())->toBe(['journal_entry', 'journal_entry']);
+
+    $row = collect(($this->api)()->getJson('/api/v1/reports/partner-balances?type=suppliers&company_wide=1')->assertOk()->json('rows'))
+        ->firstWhere('id', $timber->id);
+    expect((float) $row['net_balance'])->toBe(4200.0)
+        ->and((float) $row['opening_balance'])->toBe(5000.0);
 });
