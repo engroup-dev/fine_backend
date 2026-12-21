@@ -187,6 +187,15 @@ final class TreasuryVoucherService
                 $description = Str::limit("{$description} — رقم العملية المصرفية: {$bankReference}", 500, '');
             }
 
+            // User note (Dec 20, 2026): the paper document behind the voucher.
+            $documentNumber = isset($data['document_number']) && trim((string) $data['document_number']) !== ''
+                ? trim((string) $data['document_number'])
+                : null;
+
+            if ($documentNumber !== null) {
+                $description = Str::limit("{$description} — رقم المستند: {$documentNumber}", 500, '');
+            }
+
             $memo = $payee !== null
                 ? Str::limit("{$payee} - {$description}", 250)
                 : Str::limit($description, 250);
@@ -261,6 +270,7 @@ final class TreasuryVoucherService
                 'voucher_date' => $voucherDate,
                 'payee' => $payee,
                 'bank_reference' => $bankReference,
+                'document_number' => $documentNumber,
                 'description' => trim((string) $data['description']),
                 'status' => TreasuryVoucherStatus::Posted,
                 'journal_entry_id' => $journalEntry->id,

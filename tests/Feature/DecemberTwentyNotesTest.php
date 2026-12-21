@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use App\Models\Company;
 use App\Models\InventoryItem;
+use App\Models\JournalEntry;
 use App\Models\OperatingUnit;
 use App\Models\ProductionBatch;
 use App\Models\Role;
 use App\Models\StockLot;
+use App\Models\TreasuryVoucher;
 use App\Models\UnitBlueprint;
 use App\Models\User;
 use App\Models\UserRole;
@@ -72,4 +74,27 @@ test('a stock lot carries its batch status even when another unit ran the batch'
     expect($lots['XFER-1']['production_batch']['status'])->toBe('closed')
         ->and($lots['XFER-2']['production_batch']['status'])->toBe('graded')
         ->and($lots['PLAIN-1']['production_batch'])->toBeNull();
+});
+
+test('a voucher keeps the number of its paper document, cash or bank', function () {
+    // Note 7: optional, searchable, and written into the journal description.
+    $treasury = linkedTreasury($this->unit, '121101');
+    $body = [
+        'kind' => 'receipt', 'cash_account_id' => $treasury->id, 'counter_account_code' => '42',
+        'amount' => 250, 'description' => 'Cash sale', 'operating_unit_id' => $this->unit->id,
+    ];
+
+    $voucher = ($this->api)()->postJson('/api/v1/treasury-vouchers', [...$body, 'document_number' => 'INV-7734'])
+        ->assertCreated()
+        ->assertJsonPath('data.document_number', 'INV-7734')
+        ->json('data');
+
+    expect(JournalEntry::find($voucher['journal_entry_id'])->description)->toContain('رقم المستند: INV-7734')
+        ->and(TreasuryVoucher::find($voucher['id'])->description)->toBe('Cash sale');
+
+    ($this->api)()->getJson('/api/v1/treasury-vouchers?search=7734')->assertOk()->assertJsonCount(1, 'data');
+
+    // Not required, and the same number may appear on a second voucher.
+    ($this->api)()->postJson('/api/v1/treasury-vouchers', $body)->assertCreated()->assertJsonPath('data.document_number', null);
+    ($this->api)()->postJson('/api/v1/treasury-vouchers', [...$body, 'document_number' => 'INV-7734'])->assertCreated();
 });

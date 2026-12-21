@@ -93,6 +93,7 @@ final class TreasuryVoucherController extends Controller
                 $q->where('voucher_number', 'like', "%{$search}%")
                     ->orWhere('payee', 'like', "%{$search}%")
                     ->orWhere('bank_reference', 'like', "%{$search}%")
+                    ->orWhere('document_number', 'like', "%{$search}%")
                     ->orWhere('description', 'like', "%{$search}%");
             });
         }
@@ -146,6 +147,7 @@ final class TreasuryVoucherController extends Controller
             'voucher_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
             'payee' => ['nullable', 'string', 'max:150'],
             'bank_reference' => ['nullable', 'string', 'max:100'],
+            'document_number' => ['nullable', 'string', 'max:100'],
             'description' => ['required', 'string', 'max:500'],
             'operating_unit_id' => [
                 $isCompanyWide ? 'required' : 'sometimes',
