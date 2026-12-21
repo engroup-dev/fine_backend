@@ -18,6 +18,7 @@ final class PurchaseOrderResource extends JsonResource
             'supplier' => new SupplierResource($this->whenLoaded('supplier')),
             'currency' => $this->currency,
             'kind' => $this->kind->value ?? $this->kind,
+            'payment_type' => $this->payment_type ?? 'cash',
             'negotiated_price' => (float) $this->negotiated_price,
             'quantity' => (float) $this->quantity,
             'total_amount' => $this->totalCost(),

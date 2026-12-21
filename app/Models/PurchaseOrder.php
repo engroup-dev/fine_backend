@@ -22,12 +22,18 @@ final class PurchaseOrder extends Model
 
     protected $table = 'purchase_orders';
 
+    public const PAYMENT_CASH = 'cash';
+
+    /** Paid later by voucher; goods are owed on the supplier's account at receipt. */
+    public const PAYMENT_DEFERRED = 'deferred';
+
     protected $fillable = [
         'operating_unit_id',
         'supplier_id',
         'payment_source_account_id',
         'currency',
         'kind',
+        'payment_type',
         'negotiated_price',
         'quantity',
         'booked_fx_rate',
@@ -54,8 +60,14 @@ final class PurchaseOrder extends Model
      */
     protected $attributes = [
         'kind' => 'foreign',
+        'payment_type' => self::PAYMENT_CASH,
         'status' => 'draft',
     ];
+
+    public function isDeferred(): bool
+    {
+        return $this->kind === PurchaseOrderKind::Local && $this->payment_type === self::PAYMENT_DEFERRED;
+    }
 
     public function operatingUnit(): BelongsTo
     {
