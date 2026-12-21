@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\Account;
 use App\Models\Company;
 use App\Models\InventoryItem;
+use App\Models\InventoryMovement;
 use App\Models\JournalEntry;
 use App\Models\OperatingUnit;
 use App\Models\ProductionBatch;
@@ -21,6 +22,7 @@ use App\Support\RolePermissions;
 use Carbon\CarbonImmutable;
 use Database\Seeders\ChartOfAccountsTestSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
 
@@ -199,4 +201,54 @@ test('the creditors statement reads each supplier account from the ledger, manua
         ->firstWhere('id', $timber->id);
     expect((float) $row['net_balance'])->toBe(4200.0)
         ->and((float) $row['opening_balance'])->toBe(5000.0);
+});
+
+test('the movement summary gives every material its opening, in, out and closing with values', function () {
+    // Note 4: a per-material in/out report. Assembly consumption used to read
+    // as «cutting» and returns as «other».
+    $wood = InventoryItem::create(['name' => 'Beech Wood', 'code' => 'WD-1', 'item_type' => 'raw_material', 'unit_of_measure' => 'm']);
+    $glue = InventoryItem::create(['name' => 'Glue', 'code' => 'GL-1', 'item_type' => 'raw_material', 'unit_of_measure' => 'kg']);
+    InventoryItem::create(['name' => 'Idle Item', 'code' => 'ID-1', 'item_type' => 'raw_material', 'unit_of_measure' => 'pc']);
+    $lot = StockLot::create([
+        'inventory_item_id' => $wood->id, 'warehouse_id' => $this->warehouse->id, 'lot_number' => 'WD-L1',
+        'quantity' => 0, 'unit_cost' => 10, 'status' => 'available',
+    ]);
+    $move = fn (string $at, string $type, float $delta, float $cost, string $reason, ?string $ref = null, string $sku = 'WD-1') => InventoryMovement::forceCreate([
+        'id' => (string) Str::uuid(), 'operating_unit_id' => $this->unit->id, 'stock_lot_id' => $sku === 'WD-1' ? $lot->id : null,
+        $delta >= 0 ? 'to_warehouse_id' : 'from_warehouse_id' => $this->warehouse->id,
+        'sku' => $sku, 'movement_type' => $type, 'quantity_delta' => $delta, 'unit_cost' => $cost,
+        'reason' => $reason, 'reference_document_type' => $ref, 'created_at' => $at, 'updated_at' => $at,
+    ]);
+    $move('2026-11-20 09:00:00', 'intake', 100, 10, 'purchase_cash');
+    $move('2026-12-05 09:00:00', 'intake', 50, 12, 'purchase_credit');
+    $move('2026-12-06 09:00:00', 'consumption', -30, 10, 'furniture_assembly', 'AssemblyOrder');
+    $move('2026-12-07 09:00:00', 'sale_return', 5, 10, 'sales_return', 'SalesReturn');
+    $move('2026-12-08 09:00:00', 'intake', 20, 4, 'opening_balance', null, 'GL-1');
+
+    $report = ($this->api)()->getJson('/api/v1/inventory/movement-summary?from=2026-12-01&to=2026-12-21&company_wide=1')
+        ->assertOk()->json();
+
+    $rows = collect($report['items'])->keyBy(fn ($row) => $row['item']['code']);
+    expect($rows->keys()->sort()->values()->all())->toBe(['GL-1', 'WD-1']);
+    $wood = $rows['WD-1'];
+    expect((float) $wood['opening_qty'])->toBe(100.0)
+        ->and((float) $wood['opening_value'])->toBe(1000.0)
+        ->and((float) $wood['in_qty'])->toBe(55.0)
+        ->and((float) $wood['in_value'])->toBe(650.0)
+        ->and((float) $wood['out_qty'])->toBe(30.0)
+        ->and((float) $wood['out_value'])->toBe(300.0)
+        ->and((float) $wood['closing_qty'])->toBe(125.0)
+        ->and((float) $wood['closing_value'])->toBe(1350.0)
+        ->and(array_map('floatval', $wood['in_by_group']))->toEqual(['purchase receipt' => 50.0, 'sale return' => 5.0])
+        ->and(array_map('floatval', $wood['out_by_group']))->toEqual(['production consumption' => 30.0])
+        ->and(array_map('floatval', $rows['GL-1']['in_by_group']))->toEqual(['opening balance' => 20.0])
+        ->and($report['group_labels']['production consumption'])->toBe('صرف للإنتاج');
+
+    // The item card names the same movements.
+    $card = ($this->api)()->getJson("/api/v1/inventory/items/{$wood['item']['id']}/movement-card?from=2026-12-01&to=2026-12-21&company_wide=1")
+        ->assertOk()->json();
+    expect(collect($card['rows'])->pluck('group_label')->all())->toBe(['استلام مشتريات', 'صرف للإنتاج', 'مرتجع مبيعات'])
+        ->and((float) $card['opening_value'])->toBe(1000.0)
+        ->and((float) $card['closing_value'])->toBe(1350.0)
+        ->and((float) $card['totals']['in_value'])->toBe(650.0);
 });

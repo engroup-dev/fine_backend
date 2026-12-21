@@ -533,6 +533,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/inventory/stock/{sku}', [InventoryMovementController::class, 'stock']);
                 Route::get('/inventory/ledger/{warehouseId}', [InventoryMovementController::class, 'ledger']);
                 Route::get('/inventory/items/{id}/movement-card', [StockMovementCardController::class, 'show']);
+                Route::get('/inventory/movement-summary', [StockMovementCardController::class, 'summary']);
                 Route::get('/internal-restock-requests', [InternalRestockController::class, 'index']);
                 // The stores a restock may name on the other unit's side (names only).
                 Route::get('/internal-restock-requests/unit-warehouses/{unitId}', [InternalRestockController::class, 'unitWarehouses'])->whereUuid('unitId');
