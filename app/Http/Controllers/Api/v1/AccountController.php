@@ -13,6 +13,7 @@ use App\Models\ChartOfAccounts;
 use App\Models\Company;
 use App\Models\JournalLine;
 use App\Services\AccountLedgerService;
+use App\Services\TrialBalanceService;
 use App\Support\CurrentUnitContext;
 use App\Support\ReferenceGuard;
 use Illuminate\Http\JsonResponse;
@@ -305,6 +306,45 @@ final class AccountController extends Controller
             all: $request->boolean('all'),
             currency: $validated['currency'] ?? null,
         ));
+    }
+
+    /**
+     * Summary statement (user note, Dec 20, 2026: «كشف إجمالي»): for the
+     * period, one row per sub-account of the account (opening, debit, credit,
+     * closing), rolled up from the ledger like the trial balance. `view=leaf`
+     * lists every leaf below the account instead of its direct children.
+     */
+    public function summary(Request $request, string $id, TrialBalanceService $trialBalance): JsonResponse
+    {
+        $account = Account::findOrFail($id);
+
+        $validated = $request->validate([
+            'from' => ['sometimes', 'nullable', 'date'],
+            'to' => ['sometimes', 'nullable', 'date'],
+            'view' => ['sometimes', 'string', 'in:children,leaf'],
+            'include_zero' => ['sometimes', 'boolean'],
+        ]);
+
+        $report = $trialBalance->build(
+            from: $validated['from'] ?? null,
+            to: $validated['to'] ?? null,
+            operatingUnitId: $this->resolveReportUnitId($request, $this->unitContext),
+            includeZero: $request->boolean('include_zero'),
+            view: $validated['view'] ?? 'children',
+            rootAccountId: $account->id,
+        );
+
+        unset($report['balanced']);
+
+        return response()->json([
+            ...$report,
+            'account' => [
+                'id' => $account->id,
+                'account_code' => $account->account_code,
+                'name' => $account->name,
+                'type' => $account->type,
+            ],
+        ]);
     }
 
     /**

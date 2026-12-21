@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\Account;
 use App\Models\Company;
 use App\Models\InventoryItem;
 use App\Models\JournalEntry;
@@ -97,4 +98,40 @@ test('a voucher keeps the number of its paper document, cash or bank', function 
     // Not required, and the same number may appear on a second voucher.
     ($this->api)()->postJson('/api/v1/treasury-vouchers', $body)->assertCreated()->assertJsonPath('data.document_number', null);
     ($this->api)()->postJson('/api/v1/treasury-vouchers', [...$body, 'document_number' => 'INV-7734'])->assertCreated();
+});
+
+test('an account summary lists each sub-account with opening, period movement and closing', function () {
+    // Note 2: the «إجمالي» statement — one row per direct child, rolled up.
+    $banks = Account::where('account_code', '1212')->firstOrFail();
+    $child = fn (string $code, Account $parent) => Account::create([
+        'chart_of_accounts_id' => $parent->chart_of_accounts_id, 'account_code' => $code, 'name' => "Bank {$code}",
+        'type' => 'asset', 'parent_account_id' => $parent->id, 'currency' => 'LYD',
+    ]);
+    $child('121201', $banks);
+    $group = $child('121205', $banks);
+    $child('1212051', $group);
+
+    $entry = fn (string $date, array $lines) => ($this->api)()->postJson('/api/v1/journal-entries', [
+        'description' => 'Test', 'entry_date' => $date, 'lines' => $lines,
+    ])->assertCreated();
+    $entry('2026-12-01', [['account_code' => '121201', 'debit' => 1000], ['account_code' => '34', 'credit' => 1000]]);
+    $entry('2026-12-01', [['account_code' => '1212051', 'debit' => 300], ['account_code' => '34', 'credit' => 300]]);
+    $entry('2026-12-10', [['account_code' => '42', 'debit' => 100], ['account_code' => '1212051', 'credit' => 100]]);
+
+    $report = ($this->api)()->getJson("/api/v1/accounts/{$banks->id}/summary?from=2026-12-05&to=2026-12-31&company_wide=1")
+        ->assertOk()->json();
+
+    $rows = collect($report['rows'])->keyBy('account_code');
+    expect(collect($report['rows'])->pluck('account_code')->all())->toBe(['121201', '121205'])
+        ->and((float) $rows['121201']['opening_balance'])->toBe(1000.0)
+        ->and((float) $rows['121201']['closing_balance'])->toBe(1000.0)
+        ->and((float) $rows['121205']['opening_balance'])->toBe(300.0)
+        ->and((float) $rows['121205']['period_credit'])->toBe(100.0)
+        ->and((float) $rows['121205']['closing_balance'])->toBe(200.0)
+        ->and((float) $report['totals']['closing_debit'])->toBe(1200.0)
+        ->and($report['account']['account_code'])->toBe('1212');
+
+    // The leaf view goes down to every leaf instead.
+    $leaves = ($this->api)()->getJson("/api/v1/accounts/{$banks->id}/summary?view=leaf&company_wide=1")->assertOk()->json('rows');
+    expect(collect($leaves)->pluck('account_code')->all())->toBe(['121201', '1212051']);
 });

@@ -28,7 +28,12 @@ final class TrialBalanceService
     private const TOLERANCE = 0.0001;
 
     /**
-     * @param  'leaf'|'level'|'tree'  $view
+     * With a root account the report covers only that account and its
+     * descendants (user note, Dec 20, 2026: a summary statement of any
+     * account). The `children` view then lists one rolled-up row per direct
+     * child of the root, plus the root itself when lines post to it directly.
+     *
+     * @param  'leaf'|'level'|'tree'|'children'  $view
      * @return array{from: string|null, to: string|null, view: string, level: int|null, rows: list<array<string, mixed>>, totals: array<string, float>, total_debit: float, total_credit: float, balanced: bool}
      */
     public function build(
@@ -39,6 +44,7 @@ final class TrialBalanceService
         string $view = 'leaf',
         ?int $level = null,
         bool $excludeClosing = false,
+        ?string $rootAccountId = null,
     ): array {
         $sums = $this->sums($from, $to, $operatingUnitId, $excludeClosing);
         $accounts = Account::query()->orderBy('account_code')->get(['id', 'account_code', 'name', 'type', 'parent_account_id', 'status']);
@@ -48,6 +54,19 @@ final class TrialBalanceService
             if ($account->parent_account_id !== null) {
                 $children[$account->parent_account_id][] = $account->id;
             }
+        }
+
+        if ($rootAccountId !== null) {
+            $subtree = [$rootAccountId => true];
+            $queue = [$rootAccountId];
+            while ($queue !== []) {
+                foreach ($children[array_shift($queue)] ?? [] as $childId) {
+                    $subtree[$childId] = true;
+                    $queue[] = $childId;
+                }
+            }
+            $sums = array_intersect_key($sums, $subtree);
+            $accounts = $accounts->filter(fn (Account $account): bool => isset($subtree[$account->id]))->values();
         }
 
         $depth = $this->depths($accounts->all());
@@ -73,11 +92,16 @@ final class TrialBalanceService
             $hasDirectLines = isset($sums[$account->id]);
             $accountLevel = $depth[$account->id] ?? 1;
 
+            $isRoot = $account->id === $rootAccountId;
+
             $visible = match ($view) {
                 // Leaves, plus any header that carries lines of its own (manual
                 // entries on the 122 root) — otherwise the totals would not tie.
                 'leaf' => $isLeaf || $hasDirectLines,
                 'level' => $accountLevel === $level || ($isLeaf && $accountLevel < (int) $level),
+                // The root's direct children, plus the root's own lines.
+                'children' => $rootAccountId !== null
+                    && ($account->parent_account_id === $rootAccountId || ($isRoot && ($hasDirectLines || $isLeaf))),
                 default => true,
             };
 
@@ -85,7 +109,8 @@ final class TrialBalanceService
                 continue;
             }
 
-            $amounts = $view === 'leaf' ? ($sums[$account->id] ?? ['od' => 0.0, 'oc' => 0.0, 'pd' => 0.0, 'pc' => 0.0]) : $rollup($account->id);
+            $ownOnly = $view === 'leaf' || ($view === 'children' && $isRoot);
+            $amounts = $ownOnly ? ($sums[$account->id] ?? ['od' => 0.0, 'oc' => 0.0, 'pd' => 0.0, 'pc' => 0.0]) : $rollup($account->id);
             $row = $this->row($account, $amounts, $accountLevel, $isLeaf, $hasDirectLines);
 
             if (! $includeZero && $this->isZero($row)) {

@@ -212,6 +212,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/accounts', [AccountController::class, 'index']);
                 Route::get('/accounts/{id}', [AccountController::class, 'show']);
                 Route::get('/accounts/{id}/ledger', [AccountController::class, 'ledger']);
+                Route::get('/accounts/{id}/summary', [AccountController::class, 'summary']);
                 Route::get('/fiscal-years', [FiscalPeriodController::class, 'index']);
                 Route::get('/fiscal-years/{id}/closing-preview', [FiscalYearController::class, 'closingPreview']);
                 Route::get('/journal-entries', [JournalEntryController::class, 'index']);
