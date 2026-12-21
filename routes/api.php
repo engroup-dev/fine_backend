@@ -194,6 +194,7 @@ Route::prefix('v1')->group(function () {
                 Route::delete('/accounts/{id}', [AccountController::class, 'destroy']);
                 // ACC-04: manual entries (the controller keeps its own role check as a second layer).
                 Route::post('/journal-entries', [JournalEntryController::class, 'store']);
+                Route::post('/journal-entries/batch', [JournalEntryController::class, 'storeBatch']);
                 Route::post('/journal-entries/{id}/reverse', [JournalEntryController::class, 'reverse']);
                 // ACC-11, ACC-12: the accounting manager locks ended months and closes fiscal years.
                 Route::post('/fiscal-years', [FiscalPeriodController::class, 'storeYear']);

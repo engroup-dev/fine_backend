@@ -252,3 +252,40 @@ test('the movement summary gives every material its opening, in, out and closing
         ->and((float) $card['closing_value'])->toBe(1350.0)
         ->and((float) $card['totals']['in_value'])->toBe(650.0);
 });
+
+test('a batch of journal entries posts all together or none at all', function () {
+    // Note 6: several entries in one window. All or nothing, through the same
+    // path as one entry (34 still files as an opening entry).
+    $batch = fn (array $entries) => ($this->api)()->postJson('/api/v1/journal-entries/batch', ['entries' => $entries]);
+
+    $ok = $batch([
+        ['description' => 'Rent', 'entry_date' => '2026-12-10', 'lines' => [
+            ['account_code' => '52', 'debit' => 900], ['account_code' => '121101', 'credit' => 900],
+        ]],
+        ['description' => 'Bank opening', 'entry_date' => '2026-12-01', 'lines' => [
+            ['account_code' => '121101', 'debit' => 5000], ['account_code' => '34', 'credit' => 5000],
+        ]],
+        ['description' => 'Compound', 'entry_date' => '2026-12-11', 'lines' => [
+            ['account_code' => '52', 'debit' => 300], ['account_code' => '42', 'credit' => 100], ['account_code' => '121101', 'credit' => 200],
+        ]],
+    ])->assertCreated()->json();
+
+    expect($ok['count'])->toBe(3)
+        ->and(JournalEntry::count())->toBe(3)
+        ->and(JournalEntry::where('description', 'Bank opening')->value('entry_type')->value)->toBe('opening');
+
+    // The second entry does not balance: nothing of this batch is posted.
+    $refused = $batch([
+        ['description' => 'Fine', 'lines' => [['account_code' => '52', 'debit' => 50], ['account_code' => '121101', 'credit' => 50]]],
+        ['description' => 'Broken', 'lines' => [['account_code' => '52', 'debit' => 50], ['account_code' => '121101', 'credit' => 40]]],
+    ])->assertStatus(422)->json();
+
+    expect($refused['entry_index'])->toBe(1)
+        ->and($refused['message'])->toStartWith('القيد رقم 2:')
+        ->and(JournalEntry::count())->toBe(3);
+
+    // A header account is refused by validation, naming the entry's line.
+    $batch([
+        ['description' => 'Header', 'lines' => [['account_code' => '12', 'debit' => 10], ['account_code' => '121101', 'credit' => 10]]],
+    ])->assertStatus(422)->assertJsonValidationErrors(['entries.0.lines.0.account_code']);
+});
