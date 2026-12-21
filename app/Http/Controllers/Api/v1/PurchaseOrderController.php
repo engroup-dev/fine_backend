@@ -18,6 +18,8 @@ use App\Models\InventoryItem;
 use App\Models\OperatingUnit;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
+use App\Models\Scopes\OperatingUnitScope;
+use App\Models\Supplier;
 use App\Models\Warehouse;
 use App\Rules\ExistsInCurrentUnit;
 use App\Rules\LeafAccount;
@@ -115,6 +117,31 @@ final class PurchaseOrderController extends Controller
             $data['currency'] = 'LYD';
         }
 
+        // User note (Dec 20, 2026): a deferred order is owed on the supplier's
+        // own account from receipt, so it needs that account, and the warehouse
+        // its goods go into at receipt. Foreign orders are never deferred.
+        $paymentType = $kind === 'local' && ($data['payment_type'] ?? null) === PurchaseOrder::PAYMENT_DEFERRED
+            ? PurchaseOrder::PAYMENT_DEFERRED
+            : PurchaseOrder::PAYMENT_CASH;
+
+        if ($paymentType === PurchaseOrder::PAYMENT_DEFERRED) {
+            $supplier = Supplier::query()->withoutGlobalScope(OperatingUnitScope::class)->find($data['supplier_id']);
+
+            if ($supplier?->account_id === null) {
+                return response()->json([
+                    'message' => 'لا يمكن الشراء الآجل من مورد بلا حساب في شجرة الحسابات. اربط المورد بحساب أولًا.',
+                    'code' => 'DEFERRED_SUPPLIER_NO_ACCOUNT',
+                ], 422);
+            }
+
+            if (empty($data['destination_warehouse_id'])) {
+                return response()->json([
+                    'message' => 'اختر المخزن الذي تدخله البضاعة عند الاستلام في أمر الشراء الآجل.',
+                    'code' => 'DEFERRED_WAREHOUSE_REQUIRED',
+                ], 422);
+            }
+        }
+
         // PROC-06: the booked FX estimate is captured when the order is
         // booked, not reconstructed later. Completion posts FX gain/loss
         // against this snapshot (phase-02 §2.8).
@@ -125,7 +152,7 @@ final class PurchaseOrderController extends Controller
             );
         }
 
-        return DB::transaction(function () use ($request, $data, $kind) {
+        return DB::transaction(function () use ($request, $data, $kind, $paymentType) {
             $currency = $data['currency'] ?? 'USD';
 
             // When line items are supplied, derive the header aggregates from
@@ -149,6 +176,7 @@ final class PurchaseOrderController extends Controller
                 'supplier_id' => $data['supplier_id'],
                 'currency' => $currency,
                 'kind' => $kind,
+                'payment_type' => $paymentType,
                 'negotiated_price' => $headerUnitPrice ?? 0,
                 'quantity' => $headerQuantity ?? 0,
                 'booked_fx_rate' => $data['booked_fx_rate'] ?? null,

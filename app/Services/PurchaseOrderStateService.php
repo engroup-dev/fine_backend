@@ -625,16 +625,40 @@ final class PurchaseOrderStateService
 
         return DB::transaction(function () use ($order, $normalised) {
             $fullyReceived = true;
+            $newlyReceived = [];
 
             foreach ($normalised as $row) {
                 /** @var PurchaseOrderItem $item */
                 $item = $row['item'];
+                $delta = round((float) $row['qty'] - (float) ($item->received_quantity ?? 0), 4);
                 $item->received_quantity = $row['qty'];
                 $item->save();
 
-                if ((float) $row['qty'] < (float) $item->quantity) {
+                if ($delta > 0) {
+                    $newlyReceived[] = ['item' => $item, 'qty' => $delta];
+                }
+            }
+
+            // A line the request left out counts as it stands.
+            foreach ($order->items()->get() as $item) {
+                if ((float) ($item->received_quantity ?? 0) < (float) $item->quantity) {
                     $fullyReceived = false;
                 }
+            }
+
+            if ($order->isDeferred()) {
+                // User note (Dec 20, 2026): a deferred purchase enters stock
+                // and is owed to the supplier at each receipt, for what this
+                // receipt brought in; it is paid later by voucher, so a fully
+                // received order has nothing left to do and closes.
+                $this->stockDeferredReceipt($order, $newlyReceived);
+
+                if ($fullyReceived) {
+                    $order->status = PurchaseOrderStatus::Closed;
+                    $order->save();
+                }
+
+                return $order->refresh();
             }
 
             if ($fullyReceived) {
@@ -658,6 +682,12 @@ final class PurchaseOrderStateService
     {
         if ($order->kind !== PurchaseOrderKind::Local) {
             throw new InvalidArgumentException('payLocal is only for local purchase orders.');
+        }
+
+        if ($order->isDeferred()) {
+            throw new InvalidStateTransitionException(
+                'أمر الشراء الآجل لا يُسدَّد من الأمر؛ سدّده بسند صرف على حساب المورد.'
+            );
         }
 
         if ($order->status !== PurchaseOrderStatus::Received) {
@@ -1499,6 +1529,106 @@ final class PurchaseOrderStateService
 
     private function generatePoLotNumber(PurchaseOrder $order, PurchaseOrderItem $item): string
     {
-        return 'PO-'.substr((string) $order->id, 0, 8).'-'.substr((string) $item->id, 0, 8);
+        $base = 'PO-'.substr((string) $order->id, 0, 8).'-'.substr((string) $item->id, 0, 8);
+
+        // A deferred order is stocked at each partial receipt: the second
+        // and later lots of one line take a running suffix.
+        $existing = StockLot::query()->withoutGlobalScopes()->withTrashed()
+            ->where('lot_number', 'like', $base.'%')
+            ->count();
+
+        return $existing === 0 ? $base : $base.'-'.($existing + 1);
+    }
+
+    /**
+     * A deferred order's receipt: one lot per line for the quantity this
+     * receipt brought in, at the line's price, and
+     *
+     *   DR  inventory (INV-11: each item type's account)
+     *   CR  the supplier's own account                 (what is now owed)
+     *
+     * @param  array<int, array{item: PurchaseOrderItem, qty: float}>  $lines
+     */
+    private function stockDeferredReceipt(PurchaseOrder $order, array $lines): void
+    {
+        if ($lines === []) {
+            return;
+        }
+
+        $warehouseId = $order->resolveDestinationWarehouseId();
+        $warehouse = $warehouseId === null ? null : Warehouse::query()->whereKey($warehouseId)->first();
+
+        if ($warehouse === null) {
+            throw new InvalidArgumentException('اختر مخزن الاستلام لأمر الشراء الآجل قبل استلام البضاعة.');
+        }
+
+        if ((string) $warehouse->operating_unit_id !== (string) $order->operating_unit_id) {
+            throw new InvalidArgumentException(
+                "Destination warehouse {$warehouse->name} does not belong to the order's operating unit.",
+            );
+        }
+
+        // The payment rule's fallback, '15', means the supplier has no account.
+        $supplierAccountCode = $this->lockSupplierAccountCode($order);
+
+        if ($supplierAccountCode === '15') {
+            throw new InvalidArgumentException('المورد لم يعد مرتبطًا بحساب؛ لا يُستلم أمر آجل دون حساب للمورد.');
+        }
+
+        $perAccountDebits = [];
+        $total = 0.0;
+
+        foreach ($lines as $line) {
+            $item = $line['item'];
+            $inventoryItem = $item->inventoryItem;
+
+            if ($inventoryItem === null) {
+                throw new InvalidArgumentException("Line item {$item->id} is missing its inventory item.");
+            }
+
+            $value = round($line['qty'] * (float) $item->unit_price, 4);
+            $total = round($total + $value, 4);
+            $code = (string) InventoryAccounts::forItem($inventoryItem);
+            $perAccountDebits[$code] = round(((float) ($perAccountDebits[$code] ?? 0)) + $value, 4);
+
+            $this->stockLotService->intake([
+                'inventory_item_id' => $item->inventory_item_id,
+                'warehouse_id' => $warehouse->id,
+                'lot_number' => $this->generatePoLotNumber($order, $item),
+                'quantity' => $line['qty'],
+                'unit_cost' => (float) $item->unit_price,
+                'source' => 'import_receipt',
+                'purchase_order_id' => $order->id,
+            ]);
+        }
+
+        if ($total <= 0) {
+            return;
+        }
+
+        $supplierName = $order->supplier?->name;
+        $journalLines = [];
+        foreach ($perAccountDebits as $code => $amount) {
+            $journalLines[] = [
+                'account_code' => (string) $code,
+                'debit' => (float) $amount,
+                'operating_unit_id' => $order->operating_unit_id,
+                'memo' => 'قيمة بضاعة مستلمة — شراء آجل',
+            ];
+        }
+        $journalLines[] = [
+            'account_code' => $supplierAccountCode,
+            'credit' => $total,
+            'operating_unit_id' => $order->operating_unit_id,
+            'memo' => $supplierName,
+        ];
+
+        $this->accountingService->postJournal(
+            "استلام أمر شراء آجل — {$supplierName}",
+            $journalLines,
+            'PurchaseOrder',
+            $order->id,
+            $order->operatingUnit?->company_id,
+        );
     }
 }

@@ -20,10 +20,13 @@ use App\Support\CompanyClock;
 use App\Support\CurrentUnitContext;
 use App\Support\LedgerAccounts;
 use App\Support\ReceivableAccounts;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use InvalidArgumentException;
+use Throwable;
 
 class JournalEntryController extends Controller
 {
@@ -143,32 +146,10 @@ class JournalEntryController extends Controller
             ], 403);
         }
 
-        $validated = $request->validate([
-            'entry_type' => ['sometimes', Rule::in(JournalEntryType::manualValues())],
-            'description' => 'required|string|max:500',
-            'entry_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
-            'lines' => 'required|array|min:2',
-            'lines.*.account_code' => ['required', 'string', new LeafAccount('account_code', [ReceivableAccounts::ROOT_CODE], requireActive: true)],
-            'lines.*.debit' => 'sometimes|numeric|min:0',
-            'lines.*.credit' => 'sometimes|numeric|min:0',
-            'lines.*.currency' => 'sometimes|nullable|string|size:3',
-            'lines.*.original_amount' => 'sometimes|nullable|numeric|gt:0|required_with:lines.*.currency',
-            'lines.*.fx_rate' => 'sometimes|nullable|numeric|gt:0',
-            'lines.*.operating_unit_id' => 'sometimes|nullable|uuid|exists:operating_units,id',
-            'lines.*.client_id' => 'sometimes|nullable|uuid|exists:clients,id',
-            'lines.*.employee_id' => 'sometimes|nullable|uuid|exists:employees,id',
-            'lines.*.memo' => 'sometimes|nullable|string|max:500',
-        ]);
+        $validated = $request->validate($this->manualEntryRules());
 
         try {
-            $entry = $this->accountingService->postJournal(
-                $validated['description'],
-                $this->defaultEmployeeUnits($this->defaultClientUnits($this->inferClientsFromAccounts($validated['lines']))),
-                isManual: true,
-                userId: $user->id,
-                entryDate: $validated['entry_date'] ?? null,
-                entryType: $this->entryTypeFor($validated),
-            );
+            $entry = $this->postManualEntry($validated, $user->id);
         } catch (InvalidArgumentException $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -177,6 +158,102 @@ class JournalEntryController extends Controller
         }
 
         return response()->json($entry->load('createdBy'), 201);
+    }
+
+    /**
+     * Several manual entries in one go (user note, Dec 20, 2026: enter a batch
+     * of entries in one window). All or nothing: each entry goes through the
+     * same path as a single one, and if any is refused none is posted and the
+     * answer names the entry (entry_index, from 0).
+     */
+    public function storeBatch(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user->hasRole('owner') && ! $user->hasRole('accounting-manager')) {
+            return response()->json([
+                'message' => 'Only an accounting manager or the owner can post manual journal entries.',
+                'code' => 'MANUAL_JOURNAL_FORBIDDEN',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'entries' => 'required|array|min:1|max:100',
+            ...$this->manualEntryRules('entries.*.'),
+        ]);
+
+        $posted = [];
+        DB::beginTransaction();
+
+        foreach (array_values($validated['entries']) as $index => $entry) {
+            try {
+                $posted[] = $this->postManualEntry($entry, $user->id);
+            } catch (Throwable $e) {
+                DB::rollBack();
+
+                $response = $e instanceof InvalidArgumentException
+                    ? response()->json(['message' => $e->getMessage(), 'code' => 'INVALID_JOURNAL'], 422)
+                    : app(ExceptionHandler::class)->render($request, $e);
+
+                if ($response instanceof JsonResponse && $response->getStatusCode() < 500) {
+                    $payload = $response->getData(true);
+                    $number = $index + 1;
+                    $payload['entry_index'] = $index;
+                    $payload['message'] = "القيد رقم {$number}: ".($payload['message'] ?? 'تعذر ترحيله.');
+
+                    return response()->json($payload, $response->getStatusCode());
+                }
+
+                throw $e;
+            }
+        }
+
+        DB::commit();
+
+        return response()->json([
+            'data' => array_map(fn (JournalEntry $entry) => $entry->only(['id', 'reference', 'entry_date', 'description', 'entry_type']), $posted),
+            'count' => count($posted),
+        ], 201);
+    }
+
+    /**
+     * Validation for one manual entry, optionally under a prefix (the batch).
+     *
+     * @return array<string, mixed>
+     */
+    private function manualEntryRules(string $prefix = ''): array
+    {
+        return [
+            "{$prefix}entry_type" => ['sometimes', Rule::in(JournalEntryType::manualValues())],
+            "{$prefix}description" => 'required|string|max:500',
+            "{$prefix}entry_date" => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
+            "{$prefix}lines" => 'required|array|min:2',
+            "{$prefix}lines.*.account_code" => ['required', 'string', new LeafAccount('account_code', [ReceivableAccounts::ROOT_CODE], requireActive: true)],
+            "{$prefix}lines.*.debit" => 'sometimes|numeric|min:0',
+            "{$prefix}lines.*.credit" => 'sometimes|numeric|min:0',
+            "{$prefix}lines.*.currency" => 'sometimes|nullable|string|size:3',
+            "{$prefix}lines.*.original_amount" => "sometimes|nullable|numeric|gt:0|required_with:{$prefix}lines.*.currency",
+            "{$prefix}lines.*.fx_rate" => 'sometimes|nullable|numeric|gt:0',
+            "{$prefix}lines.*.operating_unit_id" => 'sometimes|nullable|uuid|exists:operating_units,id',
+            "{$prefix}lines.*.client_id" => 'sometimes|nullable|uuid|exists:clients,id',
+            "{$prefix}lines.*.employee_id" => 'sometimes|nullable|uuid|exists:employees,id',
+            "{$prefix}lines.*.memo" => 'sometimes|nullable|string|max:500',
+        ];
+    }
+
+    /**
+     * @param  array{entry_type?: string, description: string, entry_date?: string|null, lines: array<int, array<string, mixed>>}  $validated
+     */
+    private function postManualEntry(array $validated, string $userId): JournalEntry
+    {
+        return $this->accountingService->postJournal(
+            $validated['description'],
+            $this->defaultEmployeeUnits($this->defaultClientUnits($this->inferClientsFromAccounts($validated['lines']))),
+            isManual: true,
+            userId: $userId,
+            entryDate: $validated['entry_date'] ?? null,
+            entryType: $this->entryTypeFor($validated),
+        );
     }
 
     /**

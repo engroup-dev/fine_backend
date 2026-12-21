@@ -22,6 +22,7 @@ final class StorePurchaseOrderRequest extends FormRequest
             'supplier_id' => 'required|uuid|exists:suppliers,id',
             'currency' => 'sometimes|string|size:3',
             'kind' => 'sometimes|string|in:foreign,local',
+            'payment_type' => 'sometimes|string|in:cash,deferred',
             'negotiated_price' => 'required_without:items|numeric|min:0.0001',
             'quantity' => 'required_without:items|numeric|min:0.0001',
             'booked_fx_rate' => 'sometimes|nullable|numeric|min:0.000001',

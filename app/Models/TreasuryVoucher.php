@@ -38,6 +38,7 @@ final class TreasuryVoucher extends Model
         'voucher_date',
         'payee',
         'bank_reference',
+        'document_number',
         'description',
         'status',
         'journal_entry_id',

@@ -180,7 +180,15 @@ class StockLotService
      */
     public function getFilteredLots(array $filters, int $perPage = 15): LengthAwarePaginator
     {
-        $query = StockLot::with(['inventoryItem.category', 'warehouse']);
+        $query = StockLot::with([
+            'inventoryItem.category',
+            'warehouse',
+            // A lot's batch status, whatever unit ran the batch: blocks moved
+            // from the foam unit keep their batch, and a furniture user cannot
+            // list the foam unit's batches. Drawing ignores the unit as well
+            // (AssemblyOrderService::drawableLots).
+            'productionBatch' => fn ($batch) => $batch->withoutGlobalScopes()->select(['id', 'status']),
+        ]);
 
         if (isset($filters['status']) && filled($filters['status'])) {
             $query->where('status', $filters['status']);

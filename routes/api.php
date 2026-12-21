@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\v1\ClientController;
 use App\Http\Controllers\Api\v1\ClientGroupController;
 use App\Http\Controllers\Api\v1\CompanyController;
 use App\Http\Controllers\Api\v1\CreditApprovalController;
+use App\Http\Controllers\Api\v1\CreditorStatementController;
 use App\Http\Controllers\Api\v1\CutterWorkOrderController;
 use App\Http\Controllers\Api\v1\DashboardController;
 use App\Http\Controllers\Api\v1\DebtorStatementController;
@@ -193,6 +194,7 @@ Route::prefix('v1')->group(function () {
                 Route::delete('/accounts/{id}', [AccountController::class, 'destroy']);
                 // ACC-04: manual entries (the controller keeps its own role check as a second layer).
                 Route::post('/journal-entries', [JournalEntryController::class, 'store']);
+                Route::post('/journal-entries/batch', [JournalEntryController::class, 'storeBatch']);
                 Route::post('/journal-entries/{id}/reverse', [JournalEntryController::class, 'reverse']);
                 // ACC-11, ACC-12: the accounting manager locks ended months and closes fiscal years.
                 Route::post('/fiscal-years', [FiscalPeriodController::class, 'storeYear']);
@@ -212,6 +214,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/accounts', [AccountController::class, 'index']);
                 Route::get('/accounts/{id}', [AccountController::class, 'show']);
                 Route::get('/accounts/{id}/ledger', [AccountController::class, 'ledger']);
+                Route::get('/accounts/{id}/summary', [AccountController::class, 'summary']);
                 Route::get('/fiscal-years', [FiscalPeriodController::class, 'index']);
                 Route::get('/fiscal-years/{id}/closing-preview', [FiscalYearController::class, 'closingPreview']);
                 Route::get('/journal-entries', [JournalEntryController::class, 'index']);
@@ -235,6 +238,7 @@ Route::prefix('v1')->group(function () {
             // Debtor statements (كشف حساب المدينين)
             Route::middleware(['require.role:owner,accounting-manager,manager,unit_manager,treasury-officer', 'require.module:view-debtor-statements,settle-payables'])->group(function () {
                 Route::get('/reports/debtor-statements', [DebtorStatementController::class, 'index']);
+                Route::get('/reports/creditor-statements', [CreditorStatementController::class, 'index']);
             });
 
             // Payable settlement is guarded inside PayableSettlementController (returns SETTLEMENT_FORBIDDEN)
@@ -530,6 +534,7 @@ Route::prefix('v1')->group(function () {
                 Route::get('/inventory/stock/{sku}', [InventoryMovementController::class, 'stock']);
                 Route::get('/inventory/ledger/{warehouseId}', [InventoryMovementController::class, 'ledger']);
                 Route::get('/inventory/items/{id}/movement-card', [StockMovementCardController::class, 'show']);
+                Route::get('/inventory/movement-summary', [StockMovementCardController::class, 'summary']);
                 Route::get('/internal-restock-requests', [InternalRestockController::class, 'index']);
                 // The stores a restock may name on the other unit's side (names only).
                 Route::get('/internal-restock-requests/unit-warehouses/{unitId}', [InternalRestockController::class, 'unitWarehouses'])->whereUuid('unitId');
