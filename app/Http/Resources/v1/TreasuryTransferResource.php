@@ -45,6 +45,7 @@ final class TreasuryTransferResource extends JsonResource
             'amount_lyd' => $this->amount_lyd !== null ? (float) $this->amount_lyd : null,
             'transfer_date' => $this->transfer_date?->toDateString() ?? $this->transfer_date,
             'notes' => $this->notes,
+            'document_number' => $this->document_number,
             'operating_unit_id' => $this->operating_unit_id,
             'created_by' => $this->createdBy ? [
                 'id' => $this->createdBy->id,

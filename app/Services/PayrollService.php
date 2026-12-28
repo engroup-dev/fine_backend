@@ -50,6 +50,15 @@ final class PayrollService
      */
     public const DEFAULT_STANDARD_DAY_HOURS = 8.0;
 
+    /** The calculated pay figures a payslip edit may replace. */
+    private const EDITABLE_PAY = ['base_pay', 'attendance_pay', 'overtime_pay'];
+
+    /** `source` of an addition typed on the payslip, not taken from a pay item or adjustment. */
+    public const MANUAL_SOURCE = 'manual';
+
+    /** Statuses a run can return to review from: nothing is on the ledger yet. */
+    private const REOPENABLE = [PayrollRunStatus::PendingApproval, PayrollRunStatus::Approved, PayrollRunStatus::Paid];
+
     /** HR-14: company defaults when the settings are unset. */
     public const DEFAULT_MONTHLY_STANDARD_HOURS = 208.0;
 
@@ -374,6 +383,108 @@ final class PayrollService
             ]);
 
             return $payslip->refresh();
+        });
+    }
+
+    /**
+     * User note (Dec 26, 2026): a payslip is corrected by hand while its run is
+     * in review. The three pay figures may be replaced (with a reason), and
+     * one-off additions and deductions entered. Lines payroll took from the
+     * employee's card, approved adjustments and advances stay as calculated.
+     * Recalculating the run rebuilds the payslip and drops these changes.
+     *
+     * @param  array{base_pay: float|int|string, attendance_pay: float|int|string, overtime_pay: float|int|string, additions: list<array{type: string, amount: float|int|string}>, deductions: list<array{type: string, amount: float|int|string}>, reason?: string|null}  $data
+     */
+    public function updatePayslip(Payslip $payslip, array $data, string $userId): Payslip
+    {
+        return DB::transaction(function () use ($payslip, $data, $userId): Payslip {
+            $run = PayrollRun::lockForUpdate()->findOrFail($payslip->payroll_run_id);
+            $payslip = Payslip::lockForUpdate()->findOrFail($payslip->id);
+
+            if ($run->status !== PayrollRunStatus::Calculated) {
+                throw new InvalidStateTransitionException('A payslip can only change while its run is in review (calculated).');
+            }
+
+            if ($run->needs_recalculation) {
+                throw new LedgerRuleException(
+                    'Recalculate the run before editing its payslips; recalculation would drop the changes.',
+                    'PAYROLL_NEEDS_RECALCULATION',
+                );
+            }
+
+            $previous = $payslip->manual_edit ?? [];
+            // What payroll worked out, kept through any number of edits.
+            $calculated = $previous['calculated'] ?? [];
+            $figures = [];
+            $figuresChanged = false;
+
+            foreach (self::EDITABLE_PAY as $field) {
+                $figures[$field] = round((float) $data[$field], 4);
+                $current = round((float) $payslip->{$field}, 4);
+                $figuresChanged = $figuresChanged || abs($figures[$field] - $current) > 0.00001;
+                $calculated[$field] ??= $current;
+            }
+
+            $reason = trim((string) ($data['reason'] ?? ''));
+
+            if ($figuresChanged && $reason === '') {
+                throw new LedgerRuleException('Say why the calculated pay is being changed.', 'PAYSLIP_EDIT_REASON_REQUIRED');
+            }
+
+            $additions = [
+                ...array_filter($payslip->additions ?? [], fn (array $line): bool => ($line['source'] ?? null) !== self::MANUAL_SOURCE),
+                ...array_map(fn (array $line): array => [
+                    'type' => trim((string) $line['type']),
+                    'amount' => round((float) $line['amount'], 4),
+                    'source' => self::MANUAL_SOURCE,
+                ], $data['additions']),
+            ];
+            $additionsPay = round(array_sum(array_column($additions, 'amount')), 4);
+
+            $payslip->update([
+                ...$figures,
+                'additions' => array_values($additions),
+                'additions_pay' => $additionsPay,
+                'gross_pay' => round(array_sum($figures) + (float) $payslip->labor_log_pay + $additionsPay, 4),
+                'manual_edit' => [
+                    'calculated' => $calculated,
+                    'reason' => $reason !== '' ? $reason : ($previous['reason'] ?? null),
+                    'edited_by_user_id' => $userId,
+                    'edited_at' => now()->toIso8601String(),
+                ],
+            ]);
+
+            // Net, the advance cap and the run's totals follow the new gross.
+            $payslip = $this->setDeductions($payslip, $data['deductions']);
+
+            $run->refresh()->update([
+                'total_gross' => round((float) $run->payslips()->sum('gross_pay'), 4),
+            ]);
+
+            return $payslip;
+        });
+    }
+
+    /**
+     * Send a run that has not reached the ledger back to review for editing.
+     * Its payslips stay as they are; it is submitted and approved again after.
+     *
+     * @param  PayrollRunStatus  $expected  the status the caller's role was checked against
+     */
+    public function reopen(PayrollRun $run, PayrollRunStatus $expected): PayrollRun
+    {
+        return DB::transaction(function () use ($run, $expected): PayrollRun {
+            $run = PayrollRun::lockForUpdate()->findOrFail($run->id);
+
+            if ($run->status !== $expected || ! in_array($run->status, self::REOPENABLE, true)) {
+                throw new InvalidStateTransitionException(
+                    "Payroll run {$run->period} is {$run->status->value} and cannot be reopened for editing."
+                );
+            }
+
+            $run->update(['status' => PayrollRunStatus::Calculated, 'approved_by_user_id' => null]);
+
+            return $run->refresh();
         });
     }
 

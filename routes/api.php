@@ -344,8 +344,10 @@ Route::prefix('v1')->group(function () {
                 Route::post('/payroll-runs/{id}/approve', [PayrollRunController::class, 'approve']);
                 Route::post('/payroll-runs/{id}/mark-paid', [PayrollRunController::class, 'markPaid']);
                 Route::post('/payroll-runs/{id}/post', [PayrollRunController::class, 'post']);
+                Route::post('/payroll-runs/{id}/reopen', [PayrollRunController::class, 'reopen']);
                 Route::get('/payroll-runs/{id}/payslips', [PayrollRunController::class, 'payslips']);
                 Route::get('/payslips/{id}', [PayrollRunController::class, 'showPayslip']);
+                Route::put('/payslips/{id}', [PayrollRunController::class, 'updatePayslip']);
                 Route::put('/payslips/{id}/deductions', [PayrollRunController::class, 'setDeductions']);
                 Route::get('/leave-requests', [LeaveRequestController::class, 'index']);
                 Route::post('/leave-requests', [LeaveRequestController::class, 'store']);

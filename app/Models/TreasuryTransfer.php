@@ -32,6 +32,7 @@ final class TreasuryTransfer extends Model
         'amount_lyd',
         'transfer_date',
         'notes',
+        'document_number',
         'status',
         'created_by_user_id',
         'decided_by_user_id',

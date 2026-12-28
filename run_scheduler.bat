@@ -26,4 +26,4 @@ if errorlevel 1 (
 :: One line a minute adds up: roll the log over at 5 MB
 if exist "%LOG_FILE%" for %%F in ("%LOG_FILE%") do if %%~zF GTR 5242880 move /y "%LOG_FILE%" "%LOG_FILE%.old" >nul
 
-php artisan schedule:run >> "%LOG_FILE%" 2>&1
+call php artisan schedule:run >> "%LOG_FILE%" 2>&1
