@@ -637,3 +637,26 @@ test('the admin role is treated like the owner, as everywhere else in the API', 
         ->assertOk()
         ->assertJsonPath('data.status', 'approved');
 });
+
+// User note (Dec 26, 2026): the paper document behind a transfer.
+test('a transfer keeps its document number, finds by it and names it on the entry', function (): void {
+    $this->accounting->postJournal('Funding', [
+        ['account_code' => '121101', 'debit' => 500.0, 'operating_unit_id' => $this->unit->id],
+        ['account_code' => '34', 'credit' => 500.0, 'operating_unit_id' => $this->unit->id],
+    ], 'Test', null, $this->company->id);
+
+    $id = ($this->actAs)($this->treasuryOfficer)->postJson('/api/v1/treasury-transfers', [
+        'from_cash_account_id' => $this->treasuryA->id,
+        'to_cash_account_id' => $this->treasuryB->id,
+        'amount' => 150.0,
+        'document_number' => ' CHQ-7781 ',
+        'operating_unit_id' => $this->unit->id,
+    ])->assertStatus(201)->assertJsonPath('data.document_number', 'CHQ-7781')->json('data.id');
+
+    ($this->actAs)($this->treasuryOfficer)->getJson('/api/v1/treasury-transfers?search=7781')
+        ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $id);
+
+    ($this->actAs)($this->accountant)->postJson("/api/v1/treasury-transfers/{$id}/approve")->assertOk();
+
+    expect(JournalEntry::where('source_document_type', 'TreasuryTransfer')->sole()->description)->toContain('رقم المستند: CHQ-7781');
+});

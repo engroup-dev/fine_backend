@@ -19,6 +19,8 @@ use App\Http\Middleware\RequireModulePermission;
 use App\Http\Middleware\RequirePermission;
 use App\Http\Middleware\RequireRole;
 use App\Http\Middleware\ScopeOperatingUnit;
+use App\Support\SchemaStatus;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -146,5 +148,15 @@ return Application::configure(basePath: dirname(__DIR__))
                 'message' => $e->getMessage(),
                 'code' => 'INVALID_STATE_TRANSITION',
             ], 422);
+        });
+
+        // Still logged as an error; anything else a query fails on renders as usual.
+        $exceptions->render(function (QueryException $e, Request $request) {
+            return $request->is('api/*') && SchemaStatus::isOutdatedDatabaseError($e)
+                ? response()->json([
+                    'message' => SchemaStatus::MESSAGE,
+                    'code' => SchemaStatus::ERROR_CODE,
+                ], 500)
+                : null;
         });
     })->create();

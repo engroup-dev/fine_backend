@@ -122,6 +122,7 @@ final class TreasuryTransferService
                 'amount_lyd' => null,
                 'transfer_date' => $transferDate,
                 'notes' => isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null,
+                'document_number' => isset($data['document_number']) && trim((string) $data['document_number']) !== '' ? trim((string) $data['document_number']) : null,
                 'status' => TreasuryTransferStatus::Draft,
                 'created_by_user_id' => $user->id,
                 'record_version' => 1,
@@ -190,6 +191,9 @@ final class TreasuryTransferService
             }
 
             $description = "تحويل {$locked->transfer_number} من {$fromCashAccount->name} إلى {$toCashAccount->name}";
+            if ($locked->document_number !== null) {
+                $description .= " — رقم المستند: {$locked->document_number}";
+            }
 
             $toLine = [
                 'account_code' => $toCode,

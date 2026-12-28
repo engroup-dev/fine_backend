@@ -27,7 +27,7 @@ if errorlevel 1 (
 
 :: Warn (never auto-migrate) when the database is behind the code: requests that
 :: touch the missing tables or columns fail with "Server error"
-php artisan migrate:status --pending=1 >nul 2>&1
+call php artisan migrate:status --pending=1 >nul 2>&1
 if errorlevel 1 (
     >>"%LOG_FILE%" echo [%date% %time%] WARNING: the database has pending migrations. Run update_backend.bat.
     echo [WARNING] The database has pending migrations. Run update_backend.bat.
@@ -62,5 +62,5 @@ echo Close this window or run stop_backend.bat to stop it.
 
 :: Start Laravel server and redirect logs
 >>"%LOG_FILE%" echo [%date% %time%] Starting Fine Backend on %FINE_HOST%:%FINE_PORT%
-php artisan serve --host=%FINE_HOST% --port=%FINE_PORT% >> "%LOG_FILE%" 2>&1
+call php artisan serve --host=%FINE_HOST% --port=%FINE_PORT% >> "%LOG_FILE%" 2>&1
 >>"%LOG_FILE%" echo [%date% %time%] Fine Backend exited with code %ERRORLEVEL%

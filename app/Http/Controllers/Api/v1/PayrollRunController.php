@@ -141,6 +141,60 @@ final class PayrollRunController extends Controller
         return response()->json($payslip->load('employee.entity'));
     }
 
+    /**
+     * User note (Dec 26, 2026): correct a payslip during review — its pay
+     * figures, hand-entered additions and deductions. Gross and net are
+     * always worked out here, never accepted.
+     */
+    public function updatePayslip(Request $request, string $id): JsonResponse
+    {
+        if ($denied = $this->requirePayrollRole($request)) {
+            return $denied;
+        }
+
+        $payslip = Payslip::findOrFail($id);
+
+        $validated = $request->validate([
+            'base_pay' => 'required|numeric|min:0',
+            'attendance_pay' => 'required|numeric|min:0',
+            'overtime_pay' => 'required|numeric|min:0',
+            'additions' => 'present|array',
+            'additions.*.type' => 'required|string|max:50',
+            'additions.*.amount' => 'required|numeric|gt:0',
+            'deductions' => 'present|array',
+            'deductions.*.type' => 'required|string|max:50',
+            'deductions.*.amount' => 'required|numeric|gt:0',
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        try {
+            $payslip = $this->payrollService->updatePayslip($payslip, $validated, $request->user()->id);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage(), 'code' => 'INVALID_DEDUCTIONS'], 422);
+        }
+
+        return response()->json($payslip->load(['employee.entity', 'operatingUnit']));
+    }
+
+    /**
+     * Send a submitted, approved or paid run back to review so it can be
+     * edited. Once accounting has approved it, only accounting may.
+     */
+    public function reopen(Request $request, string $id): JsonResponse
+    {
+        $run = PayrollRun::findOrFail($id);
+
+        $denied = $run->status === PayrollRunStatus::PendingApproval
+            ? $this->requirePayrollRole($request)
+            : $this->requireAccountingRole($request);
+
+        if ($denied) {
+            return $denied;
+        }
+
+        return response()->json($this->payrollService->reopen($run, $run->status));
+    }
+
     private function transition(Request $request, string $id, PayrollRunStatus $target, bool $requireAccounting): JsonResponse
     {
         $denied = $requireAccounting

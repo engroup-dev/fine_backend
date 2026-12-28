@@ -72,7 +72,8 @@ final class TreasuryTransferController extends Controller
             $search = (string) $request->query('search');
             $query->where(function ($q) use ($search): void {
                 $q->where('transfer_number', 'like', "%{$search}%")
-                    ->orWhere('notes', 'like', "%{$search}%");
+                    ->orWhere('notes', 'like', "%{$search}%")
+                    ->orWhere('document_number', 'like', "%{$search}%");
             });
         }
 
@@ -114,6 +115,7 @@ final class TreasuryTransferController extends Controller
             'fx_rate' => ['nullable', 'numeric', 'min:0.00000001'],
             'transfer_date' => ['sometimes', 'nullable', 'date', 'before_or_equal:'.CompanyClock::today()],
             'notes' => ['nullable', 'string', 'max:500'],
+            'document_number' => ['nullable', 'string', 'max:100'],
             'operating_unit_id' => [
                 $isCompanyWide ? 'required' : 'sometimes',
                 'nullable',

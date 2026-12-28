@@ -29,6 +29,7 @@ final class Payslip extends Model
         'gross_pay',
         'deductions',
         'net_pay',
+        'manual_edit',
         'journal_entry_id',
     ];
 
@@ -42,6 +43,7 @@ final class Payslip extends Model
         'gross_pay' => 'decimal:4',
         'deductions' => 'array',
         'net_pay' => 'decimal:4',
+        'manual_edit' => 'array',
     ];
 
     public function payrollRun(): BelongsTo

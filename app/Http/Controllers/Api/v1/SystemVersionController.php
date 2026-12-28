@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\v1;
 
 use App\Http\Controllers\Controller;
 use App\Models\AppVersion;
+use App\Support\SchemaStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -87,6 +88,8 @@ final class SystemVersionController extends Controller
             'min_desktop_version' => $minVersion ?: null,
             'latest_desktop_version' => $latestVersion ?: null,
             'is_update_required' => (bool) $isUpdateRequired,
+            // The app warns everyone when an update's database step did not run.
+            'database_update_required' => SchemaStatus::pendingMigrations() > 0,
             'update_url' => config('app.desktop_update_url', 'https://github.com/engroup-dev/fine-erp/releases/latest'),
         ]);
     }

@@ -8,6 +8,8 @@ use App\Models\User;
 use Database\Seeders\ChartOfAccountsTestSeeder;
 use Database\Seeders\SystemBootstrapSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 
 uses(RefreshDatabase::class);
 
@@ -106,4 +108,24 @@ it('restricts listing version records to owner role', function (): void {
                 '*' => ['id', 'desktop_version', 'backend_version', 'created_at'],
             ],
         ]);
+});
+
+// User notes (Dec 26, 2026): an update whose database step did not run.
+it('reports a database that is behind the code', function (): void {
+    $this->getJson('/api/v1/system/version')->assertOk()->assertJson(['database_update_required' => false]);
+
+    DB::table('migrations')->where('migration', '2026_12_28_100000_add_document_number_to_treasury_transfers')->delete();
+
+    $this->getJson('/api/v1/system/version')->assertOk()->assertJson(['database_update_required' => true]);
+});
+
+it('names an outdated database instead of a bare server error', function (): void {
+    Route::get('/api/v1/_missing-table', fn () => DB::table('no_such_table')->get());
+
+    // Every migration ran: a missing table is a bug, not an outdated database.
+    $this->getJson('/api/v1/_missing-table')->assertStatus(500)->assertJsonMissing(['code' => 'DATABASE_UPDATE_REQUIRED']);
+
+    DB::table('migrations')->where('migration', '2026_12_28_100000_add_document_number_to_treasury_transfers')->delete();
+
+    $this->getJson('/api/v1/_missing-table')->assertStatus(500)->assertJson(['code' => 'DATABASE_UPDATE_REQUIRED']);
 });
